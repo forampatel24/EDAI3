@@ -1,0 +1,116 @@
+{
+  "meta": {
+    "collection_id": 3,
+    "collection_name": "AIDS (MFAI, Class 11)",
+    "notes": "Gold pages were read directly from the indexed PDFs (Unit 1- vectors.pdf, Unit 5.pdf, Unit 6.pdf), not from retrieval output. Source names must match the 'source' metadata stored in Chroma.",
+    "difficulty": "medium",
+    "k": 5
+  },
+  "queries": [
+    {
+      "id": "vectors-define",
+      "query": "What is a vector and how is it represented mathematically?",
+      "expect": "in_scope",
+      "gold_pages": [["Unit 1- vectors.pdf", 29], ["Unit 1- vectors.pdf", 39], ["Unit 1- vectors.pdf", 40], ["Unit 1- vectors.pdf", 44]],
+      "reference_answer": "A vector is an ordered list of numbers used to store and process data mathematically. It is written as a column of components, for example v = [v1, v2, v3], and can be seen as a matrix with only one column. Order matters: [1, 2] is not the same as [2, 1]."
+    },
+    {
+      "id": "vectors-add-scalar",
+      "query": "How do you add two vectors and how do you multiply a vector by a scalar?",
+      "expect": "in_scope",
+      "gold_pages": [["Unit 1- vectors.pdf", 47], ["Unit 1- vectors.pdf", 48]],
+      "reference_answer": "Two vectors can be added only if they have the same size, and addition is component-wise: [1, 2] + [3, 4] = [4, 6]. Scalar multiplication multiplies every component by the scalar c: c[a, b] = [ca, cb]. These operations are used for combining features, scaling data, normalization and weighting features."
+    },
+    {
+      "id": "vectors-dot",
+      "query": "What does the dot product measure and how is it computed?",
+      "expect": "in_scope",
+      "gold_pages": [["Unit 1- vectors.pdf", 49], ["Unit 1- vectors.pdf", 38]],
+      "reference_answer": "For two vectors u and v the dot product is u·v = u1v1 + u2v2 + ... . It can also be written u·v = |u||v|cos(theta), so it measures similarity between vectors: a smaller angle means more similarity. Applications include text similarity, recommendation systems and cosine similarity."
+    },
+    {
+      "id": "vectors-independence",
+      "query": "What is linear independence and why does it matter in AI?",
+      "expect": "in_scope",
+      "gold_pages": [["Unit 1- vectors.pdf", 92], ["Unit 1- vectors.pdf", 93]],
+      "reference_answer": "Linear independence means no vector in the set can be formed as a combination of the others. In AI each independent feature adds new information, so feature selection aims for independent features, which leads to better learning and predictions. Linear dependence means one vector is a combination of others, so dependent features carry the same information and can be removed in preprocessing."
+    },
+    {
+      "id": "vectors-basis",
+      "query": "What is a basis and what is the dimension of a vector space?",
+      "expect": "in_scope",
+      "gold_pages": [["Unit 1- vectors.pdf", 90], ["Unit 1- vectors.pdf", 91], ["Unit 1- vectors.pdf", 93]],
+      "reference_answer": "A basis is a linearly independent set of vectors that spans the vector space V. Every basis of an n-dimensional space has n elements; for example the standard basis of R^n is the n coordinate vectors e1, ..., en. The dimension is the number of basis vectors, which corresponds to the number of features."
+    },
+    {
+      "id": "logic-tautology",
+      "query": "Define tautology, contradiction and contingency, giving an example of each.",
+      "expect": "in_scope",
+      "gold_pages": [["Unit 5.pdf", 15], ["Unit 5.pdf", 16]],
+      "reference_answer": "A tautology is a statement that is always true no matter what the truth values of its variables are, for example p ∨ ¬p. A contradiction is always false regardless of the values, for example p ∧ ¬p. A contingency is sometimes true and sometimes false, for example p ∨ q → ¬r. The proposition p ∨ ¬(p ∧ q) is given as an example of a tautology."
+    },
+    {
+      "id": "logic-connectives",
+      "query": "What are the basic logical connectives in propositional logic and what do they mean?",
+      "expect": "in_scope",
+      "gold_pages": [["Unit 5.pdf", 10], ["Unit 5.pdf", 11], ["Unit 5.pdf", 12]],
+      "reference_answer": "The basic connectives are negation (¬p, 'not p'), conjunction (p ∧ q, 'p and q', true only when both are true), disjunction (p ∨ q, 'p or q', true when at least one is true), exclusive disjunction (p ⊕ q, true when exactly one is true), implication (p → q, 'if p then q'), and biconditional (p ⇔ q, 'p if and only if q')."
+    },
+    {
+      "id": "logic-equivalence",
+      "query": "What does it mean for two sentences to be logically equivalent, and what is validity?",
+      "expect": "in_scope",
+      "gold_pages": [["Unit 5.pdf", 58]],
+      "reference_answer": "Two sentences alpha and beta are logically equivalent, written alpha ≡ beta, if they are true in the same set of models; alpha ≡ beta if and only if alpha ⇒ beta and beta ⇒ alpha. A sentence is valid if it is true in all models, and alpha ⇒ beta if and only if the sentence (alpha ⇒ beta) is valid. Validity is checked for (KB ⇒ alpha)."
+    },
+    {
+      "id": "prob-conditional",
+      "query": "What is conditional probability and what is the product rule?",
+      "expect": "in_scope",
+      "gold_pages": [["Unit 6.pdf", 13], ["Unit 6.pdf", 14]],
+      "reference_answer": "The conditional or posterior probability P(a|b) is read as the probability of a given that all we know is b; for example P(cavity|toothache) = 0.8. It is defined as P(a|b) = P(a ∧ b) / P(b) whenever P(b) > 0. This can be rewritten as the product rule P(a ∧ b) = P(a|b) P(b)."
+    },
+    {
+      "id": "prob-bayes",
+      "query": "State Bayes' rule and explain the terms involved.",
+      "expect": "in_scope",
+      "gold_pages": [["Unit 6.pdf", 19], ["Unit 6.pdf", 20], ["Unit 6.pdf", 21]],
+      "reference_answer": "Bayes' rule is P(A|B) = P(B|A) P(A) / P(B). P(B|A) is the likelihood, the probability of the evidence given the hypothesis; P(A) is the prior probability of the hypothesis; P(B) is the prior probability of the evidence; and P(A|B) is the posterior probability, the updated belief after the evidence. It lets unknown probabilities be computed from known conditional probabilities, usually in the reverse causal direction."
+    },
+    {
+      "id": "prob-bayesnet",
+      "query": "What is a Bayesian network and what are its components?",
+      "expect": "in_scope",
+      "gold_pages": [["Unit 6.pdf", 30], ["Unit 6.pdf", 31], ["Unit 6.pdf", 32]],
+      "reference_answer": "A Bayesian network, also called a belief network, is a graphical model that represents probabilistic relationships among variables and handles uncertainty. Variables are nodes in a directed acyclic graph (DAG) and dependencies are directed edges; if there is an arrow from X to Y then X is a parent of Y. Each node X has a conditional probability distribution P(X | Parents(X)). The graph has no directed cycles, and the network compactly specifies a full joint probability distribution."
+    },
+    {
+      "id": "prob-cond-independence",
+      "query": "What does conditional independence mean in a Bayesian network?",
+      "expect": "in_scope",
+      "gold_pages": [["Unit 6.pdf", 48], ["Unit 6.pdf", 33]],
+      "reference_answer": "A node is conditionally independent of its non-descendants, given its parents. For example, in the burglar-alarm network JohnCalls is independent of Burglary and Earthquake given the value of Alarm."
+    },
+    {
+      "id": "oos-photosynthesis",
+      "query": "Explain the process of photosynthesis in plants.",
+      "expect": "out_of_scope",
+      "gold_pages": [],
+      "reference_answer": ""
+    },
+    {
+      "id": "oos-capital",
+      "query": "What is the capital of France and what is its population?",
+      "expect": "out_of_scope",
+      "gold_pages": [],
+      "reference_answer": ""
+    },
+    {
+      "id": "oos-sourdough",
+      "query": "How do I bake sourdough bread at home?",
+      "expect": "out_of_scope",
+      "gold_pages": [],
+      "reference_answer": ""
+    }
+  ]
+}
