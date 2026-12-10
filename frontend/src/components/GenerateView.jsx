@@ -9,6 +9,9 @@ const DIFFICULTIES = [
   { value: 'hard', label: 'Hard' },
 ]
 
+const DIFFICULTY_LADDER = { easy: 'medium', medium: 'hard' }
+const nextDifficulty = (level) => DIFFICULTY_LADDER[String(level || '').toLowerCase()] || null
+
 const EXAMPLES = [
   "Create a lesson on Newton's laws for Class 11",
   'Explain photosynthesis with key points and examples',
@@ -116,16 +119,25 @@ export default function GenerateView({ collections, defaultCollectionId }) {
     } catch (e) { setNoteMsg(e.response?.data?.detail || e.message) }
   }
 
-  const generate = async () => {
+  const generate = async (opts = {}) => {
+    const diff = opts.difficulty || difficulty
+    const forceNew = !!opts.forceNew
     if (!collectionId) return setError('Select a collection')
     if (!prompt.trim()) return setError('Enter a prompt')
     setLoading(true); setError(null); setResult(null); setNoteMsg(''); setGenStep(0)
     try {
-      const res = await api.post('/generate', { collection_id: parseInt(collectionId), prompt, difficulty })
+      const res = await api.post('/generate', { collection_id: parseInt(collectionId), prompt, difficulty: diff, force_new: forceNew })
       setResult(res.data)
     } catch (e) {
       setError(e.response?.data?.detail || e.message)
     } finally { setLoading(false) }
+  }
+
+  const escalate = () => {
+    if (!result) return
+    const target = nextDifficulty(result.saved_difficulty)
+    if (!target) return
+    generate({ difficulty: target, forceNew: true })
   }
 
   return (
@@ -188,7 +200,7 @@ export default function GenerateView({ collections, defaultCollectionId }) {
             ))}
           </div>
 
-          <button onClick={generate} disabled={loading} className="btn btn-primary btn-block" style={{ marginTop: 'auto' }}>
+          <button onClick={() => generate()} disabled={loading} className="btn btn-primary btn-block" style={{ marginTop: 'auto' }}>
             {loading ? <><span className="spin" aria-hidden="true" /> Generating…</> : <><Icon name="sparkles" /> Generate study pack</>}
           </button>
 
@@ -228,6 +240,7 @@ export default function GenerateView({ collections, defaultCollectionId }) {
               noteMsg={noteMsg}
               showSources={showSources}
               setShowSources={setShowSources}
+              onEscalate={escalate}
             />
           )}
 
@@ -244,7 +257,7 @@ export default function GenerateView({ collections, defaultCollectionId }) {
   )
 }
 
-function Results({ result, folders, noteFolderId, setNoteFolderId, onSaveNote, noteMsg, showSources, setShowSources }) {
+function Results({ result, folders, noteFolderId, setNoteFolderId, onSaveNote, noteMsg, showSources, setShowSources, onEscalate }) {
   if (result.abstained) {
     return (
       <div style={{ marginTop: 18 }}>
@@ -291,6 +304,17 @@ function Results({ result, folders, noteFolderId, setNoteFolderId, onSaveNote, n
           <span className="pill pill-muted"><Icon name="link" />{citCount} citation{citCount === 1 ? '' : 's'}</span>
           <span className="pill pill-muted"><Icon name="layers" />{chunkCount} chunk{chunkCount === 1 ? '' : 's'} retrieved</span>
         </div>
+        {result.reused && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 10 }}>
+            <span className="pill pill-info"><Icon name="pin" />Saved{result.match_score != null ? ` · ${Math.round(result.match_score * 100)}% match` : ''}</span>
+            {result.saved_difficulty && <span className="pill pill-muted">Difficulty: {result.saved_difficulty}</span>}
+            {nextDifficulty(result.saved_difficulty) && (
+              <button type="button" onClick={onEscalate} className="btn btn-primary btn-sm">
+                <Icon name="sparkles" size={15} /> Generate harder version → {nextDifficulty(result.saved_difficulty)}
+              </button>
+            )}
+          </div>
+        )}
         {result.evidence_score != null && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 12, fontSize: 12, color: 'var(--muted)', fontWeight: 600 }}>
             <span>Evidence signal</span>
