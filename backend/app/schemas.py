@@ -86,7 +86,7 @@ class WorkspaceGenerateRequest(BaseModel):
     force_new: Optional[bool] = False  # skip reuse cache and generate fresh
 
 class WorkspaceItemOut(BaseModel):
-    id: int
+    id: Optional[int] = None  # None when reused from a saved note (not a workspace row)
     kind: str
     title: str
     collection_id: int
