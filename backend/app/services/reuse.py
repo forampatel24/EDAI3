@@ -89,3 +89,17 @@ def best_match(
 def next_difficulty(level: Optional[str]) -> Optional[str]:
     """Next difficulty up the ladder, or None when there is nothing harder."""
     return _DIFFICULTY_LADDER.get(normalize_text(level))
+
+
+def embed_signature(text: str) -> list[float]:
+    """Embed a signature with the local model. Blank text returns no vector.
+
+    Imported lazily so the pure helpers above stay importable without loading
+    the embedding model (and so tests that only exercise matching stay fast).
+    """
+    if not text or not text.strip():
+        return []
+    from .embeddings import embed_texts
+
+    return embed_texts([text])[0]
+
