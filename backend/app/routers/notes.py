@@ -8,6 +8,7 @@ from ..database import get_db
 from ..models import User, Collection, NoteFolder, Note
 from ..auth import get_current_user
 from ..utils import utcnow
+from ..services.reuse import signature_text, embed_signature
 from ..schemas import NoteFolderCreate, NoteFolderOut, NoteCreate, NoteOut, NoteUpdateRequest
 
 router = APIRouter(prefix="/notes", tags=["notes"])
@@ -41,6 +42,14 @@ def _note_out_many(db: Session, notes: list[Note]) -> list[NoteOut]:
     folder_names = dict(db.query(NoteFolder.id, NoteFolder.name).filter(NoteFolder.id.in_(folder_ids)).all()) if folder_ids else {}
     coll_names = dict(db.query(Collection.id, Collection.name).filter(Collection.id.in_(coll_ids)).all()) if coll_ids else {}
     return [_note_out(db, n, folder_names.get(n.folder_id), coll_names.get(n.collection_id)) for n in notes]
+
+
+def _apply_note_signature(note: Note, meta: dict, title: str) -> None:
+    """Store the reuse signature (normalized text + local embedding) on a note."""
+    meta = meta or {}
+    text = signature_text(meta.get("kind", ""), meta.get("prompt") or title)
+    note.signature_text = text
+    note.signature_vec = json.dumps(embed_signature(text))
 
 
 @router.post("/folders", response_model=NoteFolderOut)
@@ -92,6 +101,7 @@ def create_note(payload: NoteCreate, db: Session = Depends(get_db), current_user
         source_type=payload.source_type or "generate", source_ref_id=payload.source_ref_id,
         content_json=json.dumps(payload.content or {}), meta_json=json.dumps(payload.meta or {}),
     )
+    _apply_note_signature(n, payload.meta or {}, payload.title.strip())
     db.add(n); db.commit(); db.refresh(n)
     return _note_out(db, n)
 
