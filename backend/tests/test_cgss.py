@@ -146,3 +146,28 @@ def test_alignment_llm_and_fallback():
         raise RuntimeError("nope")
 
     assert cgss.alignment_llm("q", {"explanation": "x"}, call_json=boom) is None
+
+
+def _payload():
+    def r(i, **kw):
+        base = {"cgss": 0.8, "cgss_es": 0.9, "cgss_ca": 0.7, "cgss_cc": 0.6, "cgss_sc": 1.0,
+                "cgss_eligible": True, "expect": "in_scope", "groundedness": 0.9,
+                "hallucination_rate": 0.1, "correctness": 0.5, "p_at_5": 1.0,
+                "latency_s": 5.0, "query": f"q{i}"}
+        base.update(kw)
+        return base
+
+    rows = [r(1), r(2), r(3, expect="out_of_scope", cgss_eligible=False, cgss=None)]
+    summary = {"cgss": {"n": 2, "mean": 0.8, "median": 0.8, "min": 0.7, "max": 0.9},
+               "out_of_scope_total": 1, "out_of_scope_caught": 1, "n_false_abstention": 0}
+    return {"meta": {"collection_name": "X", "difficulty": "medium"}, "summary": summary, "rows": rows}
+
+
+def test_make_all_figures(tmp_path):
+    from evals import plots
+
+    entries = plots.make_all_figures([_payload()], tmp_path)
+    assert (tmp_path / "fig1_dimension_means.png").exists()
+    assert (tmp_path / "fig1_dimension_means.svg").exists()
+    assert (tmp_path / "figures.json").exists()
+    assert entries and all({"title", "caption", "path"} <= set(e) for e in entries)
