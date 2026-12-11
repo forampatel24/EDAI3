@@ -1,9 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy import func
 from sqlalchemy.orm import Session
-import os, uuid, shutil
+import os, uuid, shutil, json
 from ..database import get_db
-from ..models import User, Collection, Document
+from ..models import User, Collection, Document, Note
 from ..auth import get_current_user, require_role
 from ..config import settings
 from ..utils import sanitize_filename
@@ -12,9 +12,84 @@ from ..services.embeddings import get_or_create_collection, embed_texts
 from ..services.evidence import retrieve_with_repair, abstain_response
 from ..services.generation import generate_content
 from ..services.validator import validate_grounding, validate_citations, check_alignment
+from ..services.reuse import signature_text, embed_signature, best_match
 from ..schemas import GenerateRequest, GenerateResponse
 
 router = APIRouter(tags=["generation"])
+
+
+def _reuse_response_kwargs(saved: dict) -> dict:
+    """Reuse fields shared by the reused GenerateResponse."""
+    return {
+        "reused": True,
+        "reused_source": "note",
+        "reused_id": saved.get("note_id"),
+        "match_score": saved.get("score"),
+        "saved_difficulty": saved.get("difficulty"),
+    }
+
+
+def _find_note_reuse(db: Session, owner_id: int, collection_id: int, prompt: str):
+    """Best saved /generate note for this user and collection, or None."""
+    query_text = signature_text("", prompt)
+    query_vec = embed_signature(query_text)
+    if not query_vec:
+        return None
+    notes = db.query(Note).filter(
+        Note.owner_id == owner_id,
+        Note.collection_id == collection_id,
+        Note.source_type == "generate",
+        Note.signature_vec.isnot(None),
+    ).all()
+    candidates = []
+    for note in notes:
+        try:
+            vec = json.loads(note.signature_vec or "[]")
+        except Exception:
+            vec = []
+        candidates.append({"ref": note, "vec": vec})
+    ref, score = best_match(query_vec, candidates)
+    if ref is None:
+        return None
+    try:
+        meta = json.loads(ref.meta_json or "{}")
+    except Exception:
+        meta = {}
+    try:
+        content = json.loads(ref.content_json or "{}")
+    except Exception:
+        content = {}
+    return {
+        "note_id": ref.id,
+        "content": content,
+        "difficulty": meta.get("difficulty"),
+        "score": score,
+    }
+
+
+def _reuse_generate_response(saved: dict) -> GenerateResponse:
+    """Rebuild a GenerateResponse from a saved note's stored content."""
+    content = saved.get("content") or {}
+    return GenerateResponse(
+        explanation=content.get("explanation", "") or "",
+        key_concepts=content.get("key_concepts") or [],
+        worked_examples=content.get("worked_examples") or [],
+        mcqs=content.get("mcqs") or [],
+        descriptive_questions=content.get("descriptive_questions") or [],
+        quiz=content.get("quiz") or [],
+        revision_notes=content.get("revision_notes", "") or "",
+        citations=content.get("citations") or [],
+        retrieved_chunks=[],
+        grounded=bool(content.get("grounded", True)),
+        warning=content.get("warning"),
+        abstained=False,
+        evidence_score=None,
+        evidence_status="sufficient",
+        repair_used=False,
+        citation_issues=None,
+        alignment_warning=None,
+        **_reuse_response_kwargs(saved),
+    )
 
 @router.post("/collections/{collection_id}/upload")
 async def upload_pdfs(collection_id: int, files: list[UploadFile] = File(...), db: Session = Depends(get_db), current_user: User = Depends(require_role("teacher"))):
@@ -94,6 +169,11 @@ def generate(req: GenerateRequest, db: Session = Depends(get_db), current_user: 
     if not col:
         raise HTTPException(status_code=404, detail="Collection not found")
     class_level = col.class_level or "Class 11"
+    # Reuse: return a saved note for an equivalent prompt (no LLM) unless forced.
+    if not req.force_new:
+        saved = _find_note_reuse(db, current_user.id, col.id, req.prompt)
+        if saved:
+            return _reuse_generate_response(saved)
     # Phase 1: evidence-gated retrieval (gate -> repair -> re-gate). No LLM call when insufficient.
     chunks, ev = retrieve_with_repair(col.chroma_collection_name, req.prompt, top_k=5)
     retrieved = [{"text": c["text"], "metadata": c["metadata"], "score": c["score"]} for c in chunks]

@@ -3,12 +3,13 @@ import json
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from ..database import get_db
-from ..models import User, Collection, WorkspaceItem
+from ..models import User, Collection, WorkspaceItem, Note
 from ..auth import require_role
 from ..utils import utcnow
 from ..services.evidence import retrieve_with_repair, abstain_response
 from ..services.workspace import KINDS, generate_workspace_content
 from ..services.validator import validate_citations, check_alignment
+from ..services.reuse import signature_text, embed_signature, best_match
 from ..schemas import WorkspaceGenerateRequest, WorkspaceItemOut, WorkspaceUpdateRequest, WorkspacePublishRequest
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
@@ -36,6 +37,100 @@ def _to_out(item: WorkspaceItem, collection_name: str = None):
     )
 
 
+def _reuse_result(saved: dict, *, kind: str, collection_id: int, title: str) -> dict:
+    """Build a WorkspaceItemOut payload from a reused saved item (no LLM call).
+
+    A saved workspace item keeps its own id so edit/save/publish keep working;
+    a saved note has no workspace row, so ``id`` is None (view + escalate only).
+    """
+    is_workspace = saved.get("source") == "workspace"
+    created = saved.get("created_at") or utcnow()
+    return {
+        "id": saved.get("id") if is_workspace else None,
+        "kind": kind,
+        "title": title,
+        "collection_id": collection_id,
+        "status": "ready",
+        "abstained": False,
+        "evidence_score": None,
+        "evidence_status": "sufficient",
+        "repair_used": False,
+        "params": {"difficulty": saved.get("difficulty")},
+        "content": saved.get("content") or {},
+        "warning": None,
+        "reused": True,
+        "reused_source": saved.get("source"),
+        "reused_id": saved.get("id"),
+        "match_score": saved.get("score"),
+        "saved_difficulty": saved.get("difficulty"),
+        "created_at": created,
+        "updated_at": saved.get("updated_at") or created,
+    }
+
+
+def _find_reuse(db: Session, teacher_id: int, collection_id: int, kind: str, query_text: str):
+    """Best saved item (workspace item or note) matching this request, or None.
+
+    Scope is the current teacher's own content in the same collection and kind,
+    so a similar word in a different collection can never match.
+    """
+    query_vec = embed_signature(query_text)
+    if not query_vec:
+        return None
+    candidates = []
+    items = db.query(WorkspaceItem).filter(
+        WorkspaceItem.teacher_id == teacher_id,
+        WorkspaceItem.collection_id == collection_id,
+        WorkspaceItem.kind == kind,
+        WorkspaceItem.signature_vec.isnot(None),
+    ).all()
+    for it in items:
+        try:
+            vec = json.loads(it.signature_vec or "[]")
+        except Exception:
+            vec = []
+        candidates.append({"ref": ("workspace", it), "vec": vec})
+    notes = db.query(Note).filter(
+        Note.owner_id == teacher_id,
+        Note.collection_id == collection_id,
+        Note.signature_vec.isnot(None),
+    ).all()
+    for note in notes:
+        try:
+            meta = json.loads(note.meta_json or "{}")
+        except Exception:
+            meta = {}
+        if meta.get("kind") != kind:
+            continue
+        try:
+            vec = json.loads(note.signature_vec or "[]")
+        except Exception:
+            vec = []
+        candidates.append({"ref": ("note", note), "vec": vec})
+
+    ref, score = best_match(query_vec, candidates)
+    if ref is None:
+        return None
+    source, obj = ref
+    try:
+        obj_meta = json.loads((obj.meta_json if source == "note" else obj.params_json) or "{}")
+    except Exception:
+        obj_meta = {}
+    try:
+        content = json.loads(obj.content_json or "{}")
+    except Exception:
+        content = {}
+    return {
+        "source": source,
+        "id": obj.id,
+        "content": content,
+        "difficulty": obj_meta.get("difficulty"),
+        "score": score,
+        "created_at": obj.created_at,
+        "updated_at": obj.updated_at,
+    }
+
+
 @router.post("/generate", response_model=WorkspaceItemOut)
 def workspace_generate(
     req: WorkspaceGenerateRequest, db: Session = Depends(get_db),
@@ -60,9 +155,20 @@ def workspace_generate(
         "custom_instructions": req.custom_instructions,
     }
     query = f"{req.topic} {req.subject or col.subject}".strip()
+    sig_text = signature_text(
+        req.kind, req.topic, params["subject"],
+        req.objectives or "", req.custom_instructions or "",
+    )
+    title = req.title or f"{req.kind.replace('_',' ').title()}: {req.topic}"
+    # Reuse: return saved content (no LLM) when an equivalent item already exists.
+    if not req.force_new:
+        saved = _find_reuse(db, current_user.id, col.id, req.kind, sig_text)
+        if saved:
+            return WorkspaceItemOut(
+                **_reuse_result(saved, kind=req.kind, collection_id=col.id, title=title)
+            )
     chunks, ev = retrieve_with_repair(col.chroma_collection_name, query, top_k=5)
     params["_repair_used"] = ev["repaired"]
-    title = req.title or f"{req.kind.replace('_',' ').title()}: {req.topic}"
     if not ev["sufficient"]:
         data = abstain_response(query, ev, class_level=params["class_level"])
         item = WorkspaceItem(
@@ -89,6 +195,7 @@ def workspace_generate(
         title=title, params_json=json.dumps(params),
         content_json=json.dumps(data), status="draft",
         abstained=False, evidence_score=ev["evidence_score"],
+        signature_text=sig_text, signature_vec=json.dumps(embed_signature(sig_text)),
     )
     db.add(item); db.commit(); db.refresh(item)
     return _to_out(item, col.name)

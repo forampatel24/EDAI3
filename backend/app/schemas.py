@@ -83,9 +83,10 @@ class WorkspaceGenerateRequest(BaseModel):
     question_type: Optional[str] = "MCQ"  # MCQ | descriptive | mixed
     objectives: Optional[str] = None
     custom_instructions: Optional[str] = None
+    force_new: Optional[bool] = False  # skip reuse cache and generate fresh
 
 class WorkspaceItemOut(BaseModel):
-    id: int
+    id: Optional[int] = None  # None when reused from a saved note (not a workspace row)
     kind: str
     title: str
     collection_id: int
@@ -98,6 +99,12 @@ class WorkspaceItemOut(BaseModel):
     params: dict = {}
     content: dict = {}
     warning: Optional[str] = None
+    # Reuse cache (saved content returned instead of a new generation)
+    reused: bool = False
+    reused_source: Optional[str] = None  # workspace | note
+    reused_id: Optional[int] = None
+    match_score: Optional[float] = None
+    saved_difficulty: Optional[str] = None
     created_at: datetime
     updated_at: datetime
     class Config:
@@ -113,6 +120,7 @@ class GenerateRequest(BaseModel):
     collection_id: int
     prompt: str
     difficulty: Optional[str] = "medium"  # easy | medium | hard
+    force_new: Optional[bool] = False  # skip reuse cache and generate fresh
 
 class GenerateResponse(BaseModel):
     explanation: str
@@ -133,6 +141,12 @@ class GenerateResponse(BaseModel):
     repair_used: bool = False
     citation_issues: Optional[List[str]] = None
     alignment_warning: Optional[str] = None
+    # Reuse cache (saved note returned instead of a new generation)
+    reused: bool = False
+    reused_source: Optional[str] = None  # generate note
+    reused_id: Optional[int] = None
+    match_score: Optional[float] = None
+    saved_difficulty: Optional[str] = None
 
 # Classroom (Phase 3)
 class ClassroomCreate(BaseModel):

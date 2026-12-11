@@ -12,6 +12,9 @@ const KINDS = [
   { value: 'custom', label: 'Custom Query' },
 ]
 
+const DIFFICULTY_LADDER = { easy: 'medium', medium: 'hard' }
+const nextDifficulty = (level) => DIFFICULTY_LADDER[String(level || '').toLowerCase()] || null
+
 export default function TeacherWorkspace({ myCollections }) {
   const [kind, setKind] = useState('lesson_plan')
   const [collectionId, setCollectionId] = useState('')
@@ -38,24 +41,34 @@ export default function TeacherWorkspace({ myCollections }) {
   }
   useEffect(() => { load() }, [])
 
-  const generate = async () => {
+  const generate = async (opts = {}) => {
+    const diff = opts.difficulty || difficulty
+    const forceNew = !!opts.forceNew
     if (!collectionId) return setError('Select a collection')
     if (!topic.trim()) return setError('Enter a topic')
     setLoading(true); setError(null); setResult(null); setMsg('')
     try {
       const res = await api.post('/workspace/generate', {
         collection_id: parseInt(collectionId), kind, topic,
-        title: title || undefined, difficulty,
+        title: title || undefined, difficulty: diff,
         duration_minutes: kind === 'lesson_plan' || kind === 'activity' ? parseInt(duration) : undefined,
         num_questions: kind === 'quiz' || kind === 'question_paper' ? parseInt(numQuestions) : undefined,
         question_type: kind === 'quiz' || kind === 'question_paper' ? questionType : undefined,
         objectives: objectives || undefined,
         custom_instructions: custom || undefined,
+        force_new: forceNew,
       })
       setResult(res.data)
       load()
     } catch (e) { setError(e.response?.data?.detail || e.message) }
     finally { setLoading(false) }
+  }
+
+  const escalate = () => {
+    if (!result) return
+    const target = nextDifficulty(result.saved_difficulty)
+    if (!target) return
+    generate({ difficulty: target, forceNew: true })
   }
 
   const selectItem = (it) => {
@@ -80,7 +93,7 @@ export default function TeacherWorkspace({ myCollections }) {
       await api.post('/notes', {
         title: noteTitle || result.title, collection_id: result.collection_id,
         source_type: 'workspace', source_ref_id: result.id,
-        content, meta: { kind: result.kind, evidence: result.evidence_status },
+        content, meta: { kind: result.kind, evidence: result.evidence_status, difficulty: result.saved_difficulty || difficulty },
       })
       setMsg('Saved to notes!')
     } catch (e) { setError(e.response?.data?.detail || e.message) }
@@ -179,7 +192,7 @@ export default function TeacherWorkspace({ myCollections }) {
             <textarea placeholder="Optional — e.g., focus on real-world applications" value={custom} onChange={e => setCustom(e.target.value)} rows={2} />
           </label>
 
-          <button onClick={generate} disabled={loading} className="btn btn-primary btn-block">
+          <button onClick={() => generate()} disabled={loading} className="btn btn-primary btn-block">
             {loading ? <><span className="spin" aria-hidden="true" /> Generating…</> : <><Icon name="sparkles" /> Generate (evidence-gated)</>}
           </button>
 
@@ -203,11 +216,23 @@ export default function TeacherWorkspace({ myCollections }) {
                     {result.repair_used && <span className="pill pill-info"><Icon name="wrench" />Repaired</span>}
                     <span className={`pill ${result.status === 'ready' ? 'pill-ok' : 'pill-muted'}`}>{result.status}</span>
                   </div>
+                  {result.reused && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 10 }}>
+                      <span className="pill pill-info"><Icon name="pin" />Saved{result.match_score != null ? ` · ${Math.round(result.match_score * 100)}% match` : ''}</span>
+                      {result.saved_difficulty && <span className="pill pill-muted">Difficulty: {result.saved_difficulty}</span>}
+                      {nextDifficulty(result.saved_difficulty) && (
+                        <button type="button" onClick={escalate} disabled={loading} className="btn btn-primary btn-sm">
+                          <Icon name="sparkles" size={15} /> Generate harder version → {nextDifficulty(result.saved_difficulty)}
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {result.warning && <div className="banner banner-warn"><Icon name="alert" /><span>{result.warning}</span></div>}
                   <WorkspaceEditor
-                    key={result.id}
+                    key={result.id || 'reused-note'}
                     item={result}
                     saving={saving}
+                    readOnly={result.reused && result.id == null}
                     onSave={saveEdits}
                     onSaveToNotes={saveToNotes}
                     onPublish={publish}

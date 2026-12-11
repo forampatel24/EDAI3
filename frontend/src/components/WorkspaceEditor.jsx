@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { labelFor, ValueEditor, ReadObject } from './StructuredFields'
 import Icon from './Icon'
 
-export default function WorkspaceEditor({ item, saving, onSave, onSaveToNotes, onPublish }) {
+export default function WorkspaceEditor({ item, saving, onSave, onSaveToNotes, onPublish, readOnly = false }) {
   const [title, setTitle] = useState(item.title || '')
   const initialContent = item.content || {}
   const [content, setContent] = useState(initialContent)
@@ -99,9 +99,15 @@ export default function WorkspaceEditor({ item, saving, onSave, onSaveToNotes, o
       )}
 
       <div className="editor-toolbar">
-        <button type="button" onClick={doSave} disabled={saving} className="btn btn-primary">{saving ? 'Saving…' : 'Save Edits'}</button>
-        <button type="button" onClick={doSaveToNotes} disabled={saving} className="btn btn-ghost"><Icon name="pin" size={15} /> Save to Notes</button>
-        <button type="button" onClick={onPublish} disabled={saving} className="btn btn-ghost">Mark Ready (Publish in Classroom)</button>
+        {!readOnly ? (
+          <>
+            <button type="button" onClick={doSave} disabled={saving} className="btn btn-primary">{saving ? 'Saving…' : 'Save Edits'}</button>
+            <button type="button" onClick={doSaveToNotes} disabled={saving} className="btn btn-ghost"><Icon name="pin" size={15} /> Save to Notes</button>
+            <button type="button" onClick={onPublish} disabled={saving} className="btn btn-ghost">Mark Ready (Publish in Classroom)</button>
+          </>
+        ) : (
+          <div className="meta-hint">Reused from a saved note — use “Generate harder version” above to create a new editable copy.</div>
+        )}
       </div>
     </div>
   )

@@ -28,6 +28,14 @@ def run_light_migrations():
                 conn.execute(text("ALTER TABLE quiz_attempts ADD COLUMN started_at DATETIME"))
             if "completed" not in cols:
                 conn.execute(text("ALTER TABLE quiz_attempts ADD COLUMN completed BOOLEAN NOT NULL DEFAULT 1"))
+        # Reuse cache signatures (added after the Phase 4 schema).
+        for table in ("workspace_items", "notes"):
+            if table in insp.get_table_names():
+                cols = {c["name"] for c in insp.get_columns(table)}
+                if "signature_text" not in cols:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN signature_text TEXT"))
+                if "signature_vec" not in cols:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN signature_vec TEXT"))
 
 
 def get_db():

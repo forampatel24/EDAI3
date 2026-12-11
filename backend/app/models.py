@@ -55,6 +55,9 @@ class WorkspaceItem(Base):
     status = Column(String, nullable=False, default="draft")  # draft | ready | published (Phase 3)
     abstained = Column(Boolean, nullable=False, default=False)
     evidence_score = Column(Float, nullable=True)
+    # Reuse cache: normalized signature text + its local embedding (JSON list).
+    signature_text = Column(Text, nullable=True)
+    signature_vec = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -161,5 +164,8 @@ class Note(Base):
     source_ref_id = Column(Integer, nullable=True)
     content_json = Column(Text, nullable=False, default="{}")
     meta_json = Column(Text, nullable=False, default="{}")
+    # Reuse cache: normalized signature text + its local embedding (JSON list).
+    signature_text = Column(Text, nullable=True)
+    signature_vec = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)

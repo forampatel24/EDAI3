@@ -5,6 +5,9 @@ uploads/
 *.sqlite
 *.sqlite3
 
+# Superpowers SDD scratch workspace (ledger, briefs, review packages)
+.superpowers/
+
 # Python
 __pycache__/
 *.py[cod]
