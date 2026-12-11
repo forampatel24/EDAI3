@@ -1,3 +1,4 @@
+import json
 import pytest
 from evals import cgss
 
@@ -223,3 +224,86 @@ def test_regrade_recomputes_cgss_from_saved_run(tmp_path):
                            embedder=lambda q, r: 0.9, out_dir=tmp_path)
     assert out["summary"]["cgss"]["n"] == 1
     assert (tmp_path / "cgss_report.md").exists()
+
+
+# --- final-review fixes -----------------------------------------------------
+
+
+def test_score_row_no_response_not_eligible():
+    for empty in ({}, None):
+        out = cgss.score_row(_row(raw_response=empty), key_terms_fn=lambda q: ["vector"])
+        assert out["cgss_eligible"] is False and out["cgss"] is None
+        assert out["cgss_regime"] == "no_response"
+
+
+def test_score_row_error_and_mock_sc_none():
+    assert cgss.score_row(_row(mock=True), key_terms_fn=lambda q: ["vector"])["cgss_sc"] is None
+    assert cgss.score_row(_row(error="boom"), key_terms_fn=lambda q: ["vector"])["cgss_sc"] is None
+
+
+def test_parse_weights_rejects_non_finite():
+    for spec in ("nan,nan,nan,nan", "inf,0,0,0", "0.5,0.5,0.5,inf"):
+        with pytest.raises(ValueError):
+            cgss.parse_weights(spec)
+
+
+def test_render_report_includes_formula_and_weights():
+    md = cgss.render_report(
+        {"collection_name": "X"},
+        {"cgss": {"n": 1, "mean": 0.5, "median": 0.5, "min": 0.5, "max": 0.5},
+         "label": cgss.NOT_VALIDATED_LABEL},
+        [],
+        weights={"es": 0.35, "ca": 0.25, "cc": 0.20, "sc": 0.20},
+        degraded=["correctness (judge=embedding)"],
+    )
+    assert "0.35" in md and "degraded" in md.lower()
+
+
+def test_main_validates_weights_fast():
+    import evaluate
+
+    rc = evaluate.main(["--cgss-weights", "0.5,0.5", "--base-url", "http://127.0.0.1:9"])
+    assert rc == 2
+
+
+def test_main_regrade_prints_cgss(tmp_path, capsys):
+    import evaluate
+
+    run = {"meta": {"collection_name": "X", "difficulty": "medium", "collection_id": 3},
+           "summary": {},
+           "rows": [{"id": "q1", "query": "What is a vector?", "expect": "in_scope",
+                     "abstained": False, "mock": False, "claims_total": 4, "claims_supported": 3,
+                     "citation_fabrication_rate": 0.0, "alignment_warning": None,
+                     "raw_response": {"explanation": "A vector [Source: a.pdf, p.1]"}}]}
+    p = tmp_path / "run.json"
+    p.write_text(json.dumps(run), encoding="utf-8")
+    rc = evaluate.main(["--regrade", str(p), "--out-dir", str(tmp_path)])
+    assert rc == 0
+    assert "mean" in capsys.readouterr().out
+
+
+def test_main_rejudge_accepts_value(tmp_path):
+    import evaluate
+
+    run = {"meta": {"collection_name": "X"}, "summary": {},
+           "rows": [{"id": "q1", "query": "q", "expect": "in_scope", "abstained": False,
+                     "mock": False, "raw_response": None}]}
+    p = tmp_path / "run.json"
+    p.write_text(json.dumps(run), encoding="utf-8")
+    rc = evaluate.main(["--regrade", str(p), "--rejudge", "llm", "--out-dir", str(tmp_path)])
+    assert rc == 0
+
+
+def test_plots_cli_renders_fig7_for_two_difficulties(tmp_path):
+    from evals import plots
+
+    a = _payload()
+    a["meta"]["difficulty"] = "easy"
+    b = _payload()
+    b["meta"]["difficulty"] = "hard"
+    pa = tmp_path / "a.json"
+    pb = tmp_path / "b.json"
+    pa.write_text(json.dumps(a), encoding="utf-8")
+    pb.write_text(json.dumps(b), encoding="utf-8")
+    rc = plots.cli([str(pa), str(pb), "--out-dir", str(tmp_path / "figs")])
+    assert rc == 0 and (tmp_path / "figs" / "fig7_difficulty_effect.png").exists()

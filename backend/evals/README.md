@@ -43,8 +43,8 @@ Useful flags:
 | `--cgss-alignment-llm` | off | Use the LLM alignment rubric for Curriculum Alignment (opt-in; uses quota). |
 | `--figures` | off | Render CGGS figures after the run. |
 | `--figures-dir` | `results/figures` | Where CGGS figures are written. |
-| `--regrade` | — | Recompute CGGS + summary + figures from a saved run (no backend/LLM calls). |
-| `--rejudge` | — | With `--regrade`, re-run the LLM judge instead of reusing stored verdicts (not quota-free). |
+| `--regrade` | — | Recompute CGGS + summary from a saved run (no backend/LLM calls); add `--figures` to render figures. |
+| `--rejudge [llm\|embedding]` | (off) | With `--regrade`, re-run the judge (default `llm`) instead of reusing stored verdicts (not quota-free). |
 
 Environment variables `EVAL_BASE_URL`, `EVAL_EMAIL`, `EVAL_PASSWORD` are also
 honoured.

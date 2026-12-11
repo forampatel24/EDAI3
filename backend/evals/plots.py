@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from statistics import mean
+from statistics import mean, median
 from typing import Any, Callable, Optional, Sequence
 
 from .cgss import DEFAULT_WEIGHTS
@@ -22,7 +22,7 @@ DIM_LABELS = {
     "cgss_sc": "Scope Compliance",
 }
 # established metrics used for the correlation figure
-METRIC_COLUMNS = ("groundedness", "hallucination_rate", "correctness", "p_at_5")
+METRIC_COLUMNS = ("groundedness", "hallucination_rate", "correctness", "p_at_5", "latency_s")
 
 
 def _mean(values: Sequence[Optional[float]]) -> Optional[float]:
@@ -118,6 +118,8 @@ def make_all_figures(
         if vals:
             ax.axvline(mean(vals), color="#c44e52", linestyle="--",
                        label=f"mean = {mean(vals):.2f}")
+            ax.axvline(median(vals), color="#8172b3", linestyle=":",
+                       label=f"median = {median(vals):.2f}")
             ax.legend(fontsize=8)
         ax.set_xlim(0, 1)
         ax.set_xlabel("CGGS")
@@ -254,3 +256,26 @@ def make_all_figures(
         encoding="utf-8",
     )
     return entries
+
+
+def cli(argv: Optional[Sequence[str]] = None) -> int:
+    """Standalone figure CLI: render from one or more ``cgss_*.json`` payloads.
+
+    Pass ≥2 payloads with different ``meta.difficulty`` to also get fig7.
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Render CGGS figures from cgss_*.json payloads.")
+    parser.add_argument("payloads", nargs="+", help="One or more cgss_*.json files.")
+    parser.add_argument("--out-dir", default="results/figures", help="Where to write figures.")
+    parser.add_argument("--dpi", type=int, default=300)
+    args = parser.parse_args(argv)
+
+    loaded = [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.payloads]
+    entries = make_all_figures(loaded, Path(args.out_dir), dpi=args.dpi)
+    print(f"Wrote {len(entries)} figures to {args.out_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli())

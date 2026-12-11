@@ -15,6 +15,7 @@ application helper it needs (``key_terms``) is imported lazily, matching
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Callable, Mapping, Optional
 
@@ -258,6 +259,8 @@ def parse_weights(spec: str) -> dict[str, float]:
         values = [float(p) for p in parts]
     except ValueError as exc:
         raise ValueError(f"--cgss-weights must be numbers: {spec!r}") from exc
+    if any(not math.isfinite(v) for v in values):
+        raise ValueError(f"--cgss-weights must be finite numbers: {spec!r}")
     if any(v < 0 for v in values) or sum(values) <= 0:
         raise ValueError(f"--cgss-weights must be non-negative with a positive sum: {spec!r}")
     return dict(zip(DIMENSION_KEYS, values))
@@ -277,11 +280,13 @@ def score_row(
     is set). Out-of-scope and false-abstention rows still get ``cgss_sc`` so
     scope compliance stays visible, but ``cgss`` is ``None``.
     """
-    response = row.get("raw_response") or {}
+    response = row.get("raw_response")
+    if response is None:
+        response = row.get("_response")
+    response = response or {}
     expect = row.get("expect", "in_scope")
     abstained = bool(row.get("abstained"))
-    false_abstention = bool(row.get("false_abstention"))
-    alignment_warning = row.get("alignment_warning") or response.get("alignment_warning")
+    has_text = bool(response_text(response).strip())
 
     if row.get("error"):
         regime, eligible = "error", False
@@ -291,8 +296,13 @@ def score_row(
         regime, eligible = "out_of_scope", False
     elif abstained:
         regime, eligible = "false_abstention", False
+    elif not has_text:
+        # No usable response to grade — never invent a score from a missing response.
+        regime, eligible = "no_response", False
     else:
         regime, eligible = "in_scope", True
+
+    alignment_warning = row.get("alignment_warning") or response.get("alignment_warning")
 
     dims: dict[str, Optional[float]] = {"es": None, "ca": None, "cc": None, "sc": None}
     if eligible:
@@ -313,11 +323,12 @@ def score_row(
             response, citation_fabrication_rate=row.get("citation_fabrication_rate")
         )
         dims["sc"] = scope_compliance("in_scope", abstained=False, alignment_warning=alignment_warning)
-    else:
+    elif regime in ("out_of_scope", "false_abstention"):
         dims["sc"] = scope_compliance(
             expect, abstained=abstained, alignment_warning=alignment_warning,
-            false_abstention=false_abstention,
+            false_abstention=(regime == "false_abstention"),
         )
+    # error / mock / no_response: every dimension stays None (no score invented).
 
     cgss = combine_cgss(dims, weights) if eligible else None
     return {
@@ -372,8 +383,12 @@ def render_report(
     meta: Mapping[str, Any],
     summary: Mapping[str, Any],
     figures: Optional[list[Mapping[str, Any]]] = None,
+    *,
+    weights: Optional[Mapping[str, float]] = None,
+    degraded: Optional[Sequence[str]] = None,
 ) -> str:
     """Render the paper-facing CGGS report as Markdown."""
+    weights = weights or DEFAULT_WEIGHTS
     lines = [f"# CGGS report — {meta.get('collection_name', '?')}", ""]
     lines.append(f"> **{summary.get('label', NOT_VALIDATED_LABEL)}**")
     lines.append("")
@@ -400,6 +415,17 @@ def render_report(
         f"{summary.get('out_of_scope_total', 0)} · "
         f"in-scope false abstentions: {summary.get('n_false_abstention', 0)}"
     )
+    lines.append("")
+    lines.append("## Formula")
+    lines.append("")
+    lines.append(
+        f"`CGGS = {weights.get('es', 0):.2f}·ES + {weights.get('ca', 0):.2f}·CA + "
+        f"{weights.get('cc', 0):.2f}·CC + {weights.get('sc', 0):.2f}·SC` "
+        "(renormalized over the dimensions defined for each row)."
+    )
+    if degraded:
+        lines.append("")
+        lines.append("**Degraded/undefined in this run:** " + "; ".join(degraded) + ".")
     lines.append("")
     lines.append("## Figures")
     lines.append("")
