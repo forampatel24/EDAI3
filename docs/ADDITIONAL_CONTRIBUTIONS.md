@@ -130,9 +130,16 @@ Dimensions: Evidence Support (claims supported by retrieved approved sources), C
 
 CGGS must be treated as a proposed research contribution until formally defined, tested on a curriculum dataset, compared with established RAG metrics, and validated against expert/teacher judgments.
 
-Status today: NOT DONE. Only a simple grounded true/false + missing-citations warning exists.
+Status today: score implemented (offline evaluation). The four dimensions are defined and
+computed per generation, stored (`results/cgss_<ts>.json`), aggregated alongside the existing
+RAG metrics (groundedness, hallucination, correctness, Precision@5), and plotted as paper-ready
+figures (`results/figures/fig1…fig7`). It runs independently of the app through
+`backend/evaluate.py` (`--cgss`, `--figures`, `--regrade`). Honesty label: **judge-based proxy —
+not yet validated against teacher judgments.**
 
-Todo: define dimensions, compute per-generation breakdown, store for comparison, validate against teacher judgments before claiming it as a metric.
+Todo: human validation remains — collect teacher ratings for a sample and measure agreement
+(Pearson/Spearman) before calling CGGS a validated metric; optionally add more out-of-scope
+queries to strengthen the scope figure.
 
 ---
 
@@ -158,7 +165,7 @@ Three layers: Educational Platform (classroom, workspace, notes) + Curriculum-Gr
 | 4 | Adaptive & Misconception-Aware Learning | Done (Phase 4: overview + possible-misconception flags + targeted practice + feedback + class insights) |
 | 5 | Evidence-Gated Generation & Safe Abstention | Done (Phase 1) |
 | 6 | Iterative Retrieval & Evidence Repair | Done (Phase 1) |
-| 7 | CGGS | Not done |
+| 7 | CGGS | Score + figures implemented (offline eval); human validation pending |
 
 Base RAG done: role auth, collections, multi-PDF upload, chunking, embeddings, Chroma top-5, 7-section Groq/Gemini generation with mock fallback, basic grounding flag, teacher/student dashboards, catalog, password eye toggle, venv wiring, env untracked, industry name on UI.
 
@@ -181,8 +188,9 @@ Base RAG done: role auth, collections, multi-PDF upload, chunking, embeddings, C
 - [x] Notes: save any generation/workspace output with sources + folders; list, view, edit, revisit.
 - [x] Adaptive: attempt history with concept tags, possible-misconception flag (never certain), targeted feedback with grounded study pointers + follow-up practice, adaptive difficulty inside curriculum, class insights for teachers.
 
-### Phase 5 — Evaluation
-- [ ] CGGS per-generation breakdown + storage; validate against teacher judgments before calling it a metric.
+### Phase 5 — Evaluation (IN PROGRESS)
+- [x] CGGS dimensions defined, computed per generation, stored, aggregated with the existing metrics, and plotted (offline runner `backend/evaluate.py`; `--cgss`/`--figures`/`--regrade`).
+- [ ] Validate CGGS against teacher judgments (rating sheet + Pearson/Spearman) before calling it a metric.
 - [ ] Demo seed + evaluation report + presentation of the three layers.
 
 ---
