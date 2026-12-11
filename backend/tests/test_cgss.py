@@ -82,3 +82,67 @@ def test_combine_and_renormalize():
     w = cgss.renormalized_weights({"es": None, "ca": 0.6, "cc": 0.4, "sc": 1.0}, cgss.DEFAULT_WEIGHTS)
     assert set(w) == {"ca", "cc", "sc"} and abs(sum(w.values()) - 1.0) < 1e-9
     assert cgss.combine_cgss({"es": None, "ca": None, "cc": None, "sc": None}, cgss.DEFAULT_WEIGHTS) is None
+
+
+def _row(**kw):
+    base = {
+        "id": "q1", "query": "What is a vector?", "expect": "in_scope",
+        "abstained": False, "mock": False, "claims_total": 4, "claims_supported": 3,
+        "citation_fabrication_rate": 0.0, "alignment_warning": None,
+        "raw_response": {
+            "explanation": "A vector [Source: a.pdf, p.1]", "key_concepts": ["v"],
+            "worked_examples": [], "descriptive_questions": [], "revision_notes": "",
+        },
+    }
+    base.update(kw)
+    return base
+
+
+def test_parse_weights():
+    assert cgss.parse_weights("0.35,0.25,0.20,0.20") == cgss.DEFAULT_WEIGHTS
+    with pytest.raises(ValueError):
+        cgss.parse_weights("0.5,0.5")
+    with pytest.raises(ValueError):
+        cgss.parse_weights("x,y,z,w")
+
+
+def test_score_row_eligible():
+    out = cgss.score_row(_row(), key_terms_fn=lambda q: ["vector"])
+    assert out["cgss_eligible"] is True
+    assert out["cgss_es"] == 0.75
+    assert 0.0 <= out["cgss"] <= 1.0 and out["cgss_regime"] == "in_scope"
+
+
+def test_score_row_out_of_scope_not_eligible():
+    out = cgss.score_row(_row(expect="out_of_scope", abstained=True), key_terms_fn=lambda q: ["vector"])
+    assert out["cgss_eligible"] is False and out["cgss"] is None and out["cgss_sc"] == 1.0
+
+
+def test_score_row_false_abstention_and_missing_response():
+    out = cgss.score_row(_row(abstained=True, false_abstention=True, raw_response=None),
+                         key_terms_fn=lambda q: ["vector"])
+    assert out["cgss_eligible"] is False and out["cgss"] is None
+
+
+def test_summarize_cgss():
+    row = {**_row(), **cgss.score_row(_row(), key_terms_fn=lambda q: ["vector"])}
+    s = cgss.summarize_cgss([row])
+    assert s["cgss"]["n"] == 1 and s["label"] == cgss.NOT_VALIDATED_LABEL
+
+
+def test_render_report_has_label_and_figures():
+    md = cgss.render_report(
+        {"collection_name": "X"},
+        {"cgss": {"n": 1, "mean": 0.7, "median": 0.7, "min": 0.7, "max": 0.7}, "label": cgss.NOT_VALIDATED_LABEL},
+        [{"title": "Fig 1", "caption": "cap", "path": "fig1.png"}],
+    )
+    assert "not yet validated" in md and "Fig 1" in md
+
+
+def test_alignment_llm_and_fallback():
+    assert cgss.alignment_llm("q", {"explanation": "x"}, call_json=lambda s, u: {"score": 0.5}) == 0.5
+
+    def boom(system, user):
+        raise RuntimeError("nope")
+
+    assert cgss.alignment_llm("q", {"explanation": "x"}, call_json=boom) is None

@@ -239,3 +239,217 @@ def combine_cgss(
     if not used:
         return None
     return _clamp(sum(used[k] * float(dimensions[k]) for k in used))
+
+
+# ---------------------------------------------------------------------------
+# Row orchestration
+# ---------------------------------------------------------------------------
+
+
+def parse_weights(spec: str) -> dict[str, float]:
+    """Parse ``"0.35,0.25,0.20,0.20"`` into the ES/CA/CC/SC weight dict."""
+    parts = [p.strip() for p in str(spec).split(",")]
+    if len(parts) != len(DIMENSION_KEYS):
+        raise ValueError(
+            f"--cgss-weights needs {len(DIMENSION_KEYS)} comma-separated numbers "
+            f"(es,ca,cc,sc); got {len(parts)}."
+        )
+    try:
+        values = [float(p) for p in parts]
+    except ValueError as exc:
+        raise ValueError(f"--cgss-weights must be numbers: {spec!r}") from exc
+    if any(v < 0 for v in values) or sum(values) <= 0:
+        raise ValueError(f"--cgss-weights must be non-negative with a positive sum: {spec!r}")
+    return dict(zip(DIMENSION_KEYS, values))
+
+
+def score_row(
+    row: Mapping[str, Any],
+    weights: Mapping[str, float] = DEFAULT_WEIGHTS,
+    *,
+    semantic_sim: Optional[float] = None,
+    key_terms_fn: Optional[Callable[[str], list[str]]] = None,
+    alignment_llm_fn: Optional[Callable[[str, Mapping[str, Any]], Optional[float]]] = None,
+) -> dict[str, Any]:
+    """Compute the CGGS dimensions for one evaluation row.
+
+    Only in-scope, non-abstained, non-mock rows are *eligible* (their ``cgss``
+    is set). Out-of-scope and false-abstention rows still get ``cgss_sc`` so
+    scope compliance stays visible, but ``cgss`` is ``None``.
+    """
+    response = row.get("raw_response") or {}
+    expect = row.get("expect", "in_scope")
+    abstained = bool(row.get("abstained"))
+    false_abstention = bool(row.get("false_abstention"))
+    alignment_warning = row.get("alignment_warning") or response.get("alignment_warning")
+
+    if row.get("error"):
+        regime, eligible = "error", False
+    elif row.get("mock"):
+        regime, eligible = "mock", False
+    elif expect == "out_of_scope":
+        regime, eligible = "out_of_scope", False
+    elif abstained:
+        regime, eligible = "false_abstention", False
+    else:
+        regime, eligible = "in_scope", True
+
+    dims: dict[str, Optional[float]] = {"es": None, "ca": None, "cc": None, "sc": None}
+    if eligible:
+        query = row.get("query", "")
+        dims["es"] = evidence_support(row.get("claims_total"), row.get("claims_supported"))
+        ca = None
+        if alignment_llm_fn is not None:
+            ca = alignment_llm_fn(query, response)
+        if ca is None:
+            ca = curriculum_alignment(
+                query, response,
+                semantic_sim=semantic_sim,
+                alignment_warning=alignment_warning,
+                key_terms_fn=key_terms_fn,
+            )
+        dims["ca"] = ca
+        dims["cc"] = citation_coverage(
+            response, citation_fabrication_rate=row.get("citation_fabrication_rate")
+        )
+        dims["sc"] = scope_compliance("in_scope", abstained=False, alignment_warning=alignment_warning)
+    else:
+        dims["sc"] = scope_compliance(
+            expect, abstained=abstained, alignment_warning=alignment_warning,
+            false_abstention=false_abstention,
+        )
+
+    cgss = combine_cgss(dims, weights) if eligible else None
+    return {
+        "cgss": cgss,
+        "cgss_es": dims["es"],
+        "cgss_ca": dims["ca"],
+        "cgss_cc": dims["cc"],
+        "cgss_sc": dims["sc"],
+        "cgss_regime": regime,
+        "cgss_eligible": eligible,
+        "cgss_weights": renormalized_weights(dims, weights) if eligible else {},
+    }
+
+
+def summarize_cgss(
+    rows: list[Mapping[str, Any]], weights: Mapping[str, float] = DEFAULT_WEIGHTS
+) -> dict[str, Any]:
+    """Aggregate CGGS over the eligible rows; report the non-eligible counts apart."""
+    from . import metrics  # lazy: keep this module import-light
+
+    eligible = [r for r in rows if r.get("cgss_eligible")]
+    out_scope = [r for r in rows if r.get("expect") == "out_of_scope" and not r.get("error")]
+    false_abs = [r for r in rows if r.get("false_abstention")]
+
+    summary: dict[str, Any] = {
+        "label": NOT_VALIDATED_LABEL,
+        "n_eligible": len(eligible),
+        "n_out_of_scope": len(out_scope),
+        "out_of_scope_total": len(out_scope),
+        "out_of_scope_caught": sum(1 for r in out_scope if r.get("abstention_correct")),
+        "n_false_abstention": len(false_abs),
+        "false_abstention_rate": (
+            len(false_abs) / (len(eligible) + len(false_abs)) if (eligible or false_abs) else 0.0
+        ),
+    }
+    for key, field in (
+        ("cgss", "cgss"),
+        ("cgss_es", "cgss_es"),
+        ("cgss_ca", "cgss_ca"),
+        ("cgss_cc", "cgss_cc"),
+        ("cgss_sc", "cgss_sc"),
+    ):
+        summary[key] = metrics.summarize([r.get(field) for r in eligible])
+    return summary
+
+
+def _fmt_stat(value: Optional[float]) -> str:
+    return "—" if value is None else f"{value:.3f}"
+
+
+def render_report(
+    meta: Mapping[str, Any],
+    summary: Mapping[str, Any],
+    figures: Optional[list[Mapping[str, Any]]] = None,
+) -> str:
+    """Render the paper-facing CGGS report as Markdown."""
+    lines = [f"# CGGS report — {meta.get('collection_name', '?')}", ""]
+    lines.append(f"> **{summary.get('label', NOT_VALIDATED_LABEL)}**")
+    lines.append("")
+    lines.append("## Dimensions")
+    lines.append("")
+    lines.append("| Dimension | mean | median | min | max | n |")
+    lines.append("|---|---|---|---|---|---|")
+    for key, name in (
+        ("cgss", "CGGS"),
+        ("cgss_es", "Evidence Support"),
+        ("cgss_ca", "Curriculum Alignment"),
+        ("cgss_cc", "Citation Coverage"),
+        ("cgss_sc", "Scope Compliance"),
+    ):
+        s = summary.get(key) or {}
+        lines.append(
+            f"| {name} | {_fmt_stat(s.get('mean'))} | {_fmt_stat(s.get('median'))} | "
+            f"{_fmt_stat(s.get('min'))} | {_fmt_stat(s.get('max'))} | {s.get('n', 0)} |"
+        )
+    lines.append("")
+    lines.append(
+        f"Eligible generations: {summary.get('n_eligible', 0)} · "
+        f"out-of-scope caught: {summary.get('out_of_scope_caught', 0)}/"
+        f"{summary.get('out_of_scope_total', 0)} · "
+        f"in-scope false abstentions: {summary.get('n_false_abstention', 0)}"
+    )
+    lines.append("")
+    lines.append("## Figures")
+    lines.append("")
+    for fig in figures or []:
+        lines.append(f"### {fig.get('title', '')}")
+        lines.append("")
+        lines.append(f"![{fig.get('title', '')}]({fig.get('path', '')})")
+        lines.append("")
+        if fig.get("caption"):
+            lines.append(str(fig["caption"]))
+            lines.append("")
+    lines.append("## Limitations")
+    lines.append("")
+    lines.append("- Claim↔citation is not 1:1, so Citation Coverage is a coverage proxy.")
+    lines.append("- Curriculum Alignment's semantic term is similarity, not entailment.")
+    lines.append("- Scope Compliance leans on the app's heuristic `alignment_warning`.")
+    lines.append("- Dimension scores are a **judge-based proxy**, not yet validated against")
+    lines.append("  teacher judgments (see the design doc's future-work section).")
+    return "\n".join(lines) + "\n"
+
+
+def alignment_llm(
+    query: str,
+    response: Mapping[str, Any],
+    *,
+    call_json: Optional[Callable[[str, str], dict]] = None,
+) -> Optional[float]:
+    """Opt-in LLM curriculum-alignment rubric → 0.0 / 0.5 / 1.0, or ``None``."""
+    try:
+        if call_json is None:
+            from . import judge  # lazy: only when the opt-in flag is used
+
+            call_json = judge._call_json
+        system = (
+            "You are a strict curriculum-alignment judge for a curriculum RAG system. "
+            "Given a syllabus query and a generated study pack, rate how well the pack "
+            "addresses the asked topic and stays inside the requested scope. "
+            "Use only the pack. Return valid JSON only: "
+            '{"score":0.0,"reason":"..."} where score is 0.0 (off-topic), '
+            "0.5 (partly on-topic), or 1.0 (fully on-topic and in scope)."
+        )
+        user = (
+            f"Query: {query}\n\nStudy pack:\n{response_text(response)[:4000]}\n\nReturn JSON only."
+        )
+        data = call_json(system, user)
+        if not isinstance(data, Mapping):
+            return None
+        score = float(data.get("score"))
+        if score in (0.0, 0.5, 1.0):
+            return score
+        return _clamp(round(score * 2) / 2)
+    except Exception:  # noqa: BLE001 - caller falls back to the heuristic
+        return None
