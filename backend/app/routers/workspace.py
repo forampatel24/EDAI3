@@ -10,6 +10,7 @@ from ..services.evidence import retrieve_with_repair, abstain_response
 from ..services.workspace import KINDS, generate_workspace_content
 from ..services.validator import validate_citations, check_alignment
 from ..services.reuse import signature_text, embed_signature, best_match
+from ..services.cache import get_cached, store_cache
 from ..schemas import WorkspaceGenerateRequest, WorkspaceItemOut, WorkspaceUpdateRequest, WorkspacePublishRequest
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
@@ -68,6 +69,32 @@ def _reuse_result(saved: dict, *, kind: str, collection_id: int, title: str) -> 
     }
 
 
+def _cache_result(cached: dict, *, kind: str, collection_id: int, title: str) -> dict:
+    """Build a WorkspaceItemOut payload from a shared-cache hit (no LLM call)."""
+    created = utcnow()
+    return {
+        "id": None,
+        "kind": kind,
+        "title": title,
+        "collection_id": collection_id,
+        "status": "ready",
+        "abstained": False,
+        "evidence_score": None,
+        "evidence_status": "sufficient",
+        "repair_used": False,
+        "params": {"difficulty": cached.get("difficulty")},
+        "content": cached.get("content") or {},
+        "warning": None,
+        "reused": True,
+        "reused_source": "cache",
+        "reused_id": cached.get("id"),
+        "match_score": cached.get("score"),
+        "saved_difficulty": cached.get("difficulty"),
+        "created_at": created,
+        "updated_at": created,
+    }
+
+
 def _find_reuse(db: Session, teacher_id: int, collection_id: int, kind: str, query_text: str):
     """Best saved item (workspace item or note) matching this request, or None.
 
@@ -83,7 +110,7 @@ def _find_reuse(db: Session, teacher_id: int, collection_id: int, kind: str, que
         WorkspaceItem.collection_id == collection_id,
         WorkspaceItem.kind == kind,
         WorkspaceItem.signature_vec.isnot(None),
-    ).all()
+    ).order_by(WorkspaceItem.updated_at.desc()).all()
     for it in items:
         try:
             vec = json.loads(it.signature_vec or "[]")
@@ -94,11 +121,13 @@ def _find_reuse(db: Session, teacher_id: int, collection_id: int, kind: str, que
         Note.owner_id == teacher_id,
         Note.collection_id == collection_id,
         Note.signature_vec.isnot(None),
-    ).all()
+    ).order_by(Note.updated_at.desc()).all()
     for note in notes:
         try:
             meta = json.loads(note.meta_json or "{}")
         except Exception:
+            meta = {}
+        if not isinstance(meta, dict):
             meta = {}
         if meta.get("kind") != kind:
             continue
@@ -115,6 +144,8 @@ def _find_reuse(db: Session, teacher_id: int, collection_id: int, kind: str, que
     try:
         obj_meta = json.loads((obj.meta_json if source == "note" else obj.params_json) or "{}")
     except Exception:
+        obj_meta = {}
+    if not isinstance(obj_meta, dict):
         obj_meta = {}
     try:
         content = json.loads(obj.content_json or "{}")
@@ -160,8 +191,13 @@ def workspace_generate(
         req.objectives or "", req.custom_instructions or "",
     )
     title = req.title or f"{req.kind.replace('_',' ').title()}: {req.topic}"
-    # Reuse: return saved content (no LLM) when an equivalent item already exists.
+    # Reuse: shared cache first (cross-user, no LLM), then the teacher's own saved content.
     if not req.force_new:
+        cached = get_cached(db, col.id, req.kind, params["difficulty"], req.num_questions, req.question_type, sig_text)
+        if cached:
+            return WorkspaceItemOut(
+                **_cache_result(cached, kind=req.kind, collection_id=col.id, title=title)
+            )
         saved = _find_reuse(db, current_user.id, col.id, req.kind, sig_text)
         if saved:
             return WorkspaceItemOut(
@@ -198,6 +234,10 @@ def workspace_generate(
         signature_text=sig_text, signature_vec=json.dumps(embed_signature(sig_text)),
     )
     db.add(item); db.commit(); db.refresh(item)
+    store_cache(
+        db, col.id, req.kind, params["difficulty"], req.num_questions, req.question_type,
+        sig_text, data, created_by=current_user.id,
+    )
     return _to_out(item, col.name)
 
 
