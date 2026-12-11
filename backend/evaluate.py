@@ -28,6 +28,7 @@ if str(BASE_DIR) not in sys.path:
 
 import httpx  # noqa: E402
 
+from evals import cgss as cgss_mod  # noqa: E402
 from evals import judge as judge_mod  # noqa: E402
 from evals import metrics  # noqa: E402
 
@@ -93,6 +94,95 @@ def _print_table(headers: list[str], rows: list[list[str]], widths: list[int], n
 
 def _summarize(values: list[Optional[float]]) -> dict:
     return metrics.summarize(values)
+
+
+# ---------------------------------------------------------------------------
+# CGGS (offline, from the stored responses)
+# ---------------------------------------------------------------------------
+
+
+def _embedder():
+    """A local MiniLM ``(query, response) -> similarity`` callable, or None."""
+    try:
+        from app.services.embeddings import get_embedding_model
+
+        model = get_embedding_model()
+    except Exception:  # noqa: BLE001 - CGGS still works without the semantic term
+        return None
+    import numpy as np
+
+    def similarity(query: str, response: dict) -> Optional[float]:
+        text = cgss_mod.response_text(response or {})
+        if not text.strip():
+            return None
+        vecs = model.encode([query or "", text], normalize_embeddings=True, show_progress_bar=False)
+        return max(0.0, min(1.0, float(np.dot(vecs[0], vecs[1]))))
+
+    return similarity
+
+
+def _apply_cgss(
+    rows: list[dict],
+    weights: Optional[dict] = None,
+    *,
+    embedder=None,
+    alignment_llm_fn=None,
+) -> dict:
+    """Score every row with CGGS and return the aggregate summary."""
+    weights = weights or cgss_mod.DEFAULT_WEIGHTS
+    for row in rows:
+        semantic = None
+        eligible_now = (
+            not row.get("abstained")
+            and not row.get("error")
+            and row.get("expect") != "out_of_scope"
+        )
+        if embedder is not None and eligible_now:
+            try:
+                semantic = embedder(row.get("query", ""), row.get("raw_response") or {})
+            except Exception:  # noqa: BLE001 - semantic term is optional
+                semantic = None
+        row.update(
+            cgss_mod.score_row(
+                row, weights, semantic_sim=semantic, alignment_llm_fn=alignment_llm_fn
+            )
+        )
+    return cgss_mod.summarize_cgss(rows, weights)
+
+
+def _cgss_rows(rows: list[dict]) -> list[dict]:
+    """Trim rows to the CGGS-relevant fields for the payload/figures."""
+    keys = (
+        "id", "query", "expect", "abstained", "false_abstention", "abstention_correct",
+        "cgss", "cgss_es", "cgss_ca", "cgss_cc", "cgss_sc", "cgss_regime",
+        "cgss_eligible", "cgss_weights", "groundedness", "hallucination_rate",
+        "correctness", "p_at_5", "latency_s",
+    )
+    return [{k: row.get(k) for k in keys} for row in rows]
+
+
+def _print_cgss(summary: dict) -> None:
+    """Print the CGGS block under the main report."""
+    print("\nCGGS — " + summary.get("label", cgss_mod.NOT_VALIDATED_LABEL))
+    print(f"  {'Eligible generations':<22} {summary.get('n_eligible', 0)}")
+
+    def line(label: str, key: str) -> None:
+        s = summary.get(key) or {}
+        if not s.get("n"):
+            print(f"  {label:<22} n/a")
+            return
+        print(f"  {label:<22} mean {s['mean']:.3f}   median {s['median']:.3f}   (n={s['n']})")
+
+    line("CGGS", "cgss")
+    line("Evidence Support", "cgss_es")
+    line("Curriculum Align.", "cgss_ca")
+    line("Citation Coverage", "cgss_cc")
+    line("Scope Compliance", "cgss_sc")
+    print(
+        f"  {'Abstention':<22} out-of-scope caught "
+        f"{summary.get('out_of_scope_caught', 0)}/{summary.get('out_of_scope_total', 0)}   ·   "
+        f"in-scope false abstain {summary.get('n_false_abstention', 0)}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -553,6 +643,12 @@ def _save_results(
         "judge_error",
         "error",
         "retrieved_pages",
+        "cgss",
+        "cgss_es",
+        "cgss_ca",
+        "cgss_cc",
+        "cgss_sc",
+        "cgss_regime",
         "warning",
     ]
     # Strip internal fields, but keep the raw response in the JSON so a run can
@@ -638,6 +734,24 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--timeout", type=float, default=240.0)
     parser.add_argument("--out-dir", default=str(BASE_DIR / "results"))
     parser.add_argument("--no-color", action="store_true")
+    parser.add_argument(
+        "--cgss", dest="cgss", action="store_true", default=None,
+        help="Compute CGGS (default on, but off under --judge none).",
+    )
+    parser.add_argument("--no-cgss", dest="cgss", action="store_false", help="Disable CGGS.")
+    parser.add_argument(
+        "--cgss-weights", default="0.35,0.25,0.20,0.20",
+        help="ES,CA,CC,SC weights (comma-separated).",
+    )
+    parser.add_argument(
+        "--cgss-alignment-llm", action="store_true",
+        help="Use the LLM alignment rubric for Curriculum Alignment (opt-in; uses quota).",
+    )
+    parser.add_argument("--figures", action="store_true", help="Render CGGS figures after the run.")
+    parser.add_argument(
+        "--figures-dir", default=str(BASE_DIR / "results" / "figures"),
+        help="Where to write CGGS figures.",
+    )
     args = parser.parse_args(argv)
 
     dataset_path = Path(args.dataset)
@@ -726,12 +840,59 @@ def main(argv: Optional[list[str]] = None) -> int:
                 if args.judge_sleep and index < len(to_judge):
                     time.sleep(args.judge_sleep)
 
+    # CGGS phase — offline, from the stored responses (no extra generation calls).
+    cgss_summary = None
+    weights = cgss_mod.DEFAULT_WEIGHTS
+    cgss_on = args.cgss if args.cgss is not None else (args.judge != "none")
+    if cgss_on:
+        try:
+            weights = cgss_mod.parse_weights(args.cgss_weights)
+        except ValueError as exc:
+            print(f"Invalid --cgss-weights: {exc}", file=sys.stderr)
+            return 2
+        print("\nPhase 3/3 — computing CGGS (judge-based proxy)")
+        alignment_fn = cgss_mod.alignment_llm if args.cgss_alignment_llm else None
+        cgss_summary = _apply_cgss(
+            rows, weights, embedder=_embedder(), alignment_llm_fn=alignment_fn
+        )
+
     summary = _print_report(rows, meta, args.no_color, args.judge)
+    if cgss_summary is not None:
+        summary["cgss"] = cgss_summary
+        _print_cgss(cgss_summary)
     csv_path, json_path = _save_results(
         rows, summary, meta, Path(args.out_dir), args.judge
     )
     print(f"\nSaved: {csv_path}")
     print(f"Saved: {json_path}")
+
+    if cgss_summary is not None:
+        out_dir = Path(args.out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        payload = {
+            "meta": {
+                **meta,
+                "generated_at": datetime.now().isoformat(timespec="seconds"),
+                "judge_mode": args.judge,
+                "cgss_weights": weights,
+                "label": cgss_mod.NOT_VALIDATED_LABEL,
+            },
+            "summary": cgss_summary,
+            "rows": _cgss_rows(rows),
+        }
+        cgss_json = out_dir / f"cgss_{stamp}.json"
+        cgss_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        figures: list[dict] = []
+        if args.figures:
+            from evals import plots as plots_mod
+
+            figures = plots_mod.make_all_figures([payload], Path(args.figures_dir))
+        report = cgss_mod.render_report(meta, cgss_summary, figures)
+        report_path = out_dir / "cgss_report.md"
+        report_path.write_text(report, encoding="utf-8")
+        print(f"Saved: {cgss_json}")
+        print(f"Saved: {report_path}")
     return 0
 
 

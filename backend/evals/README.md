@@ -38,6 +38,13 @@ Useful flags:
 | `--sleep` | `3.0` | Seconds between generation queries. |
 | `--judge-sleep` | `1.0` | Seconds between judged rows. |
 | `--out-dir` | `results/` | Where CSV and JSON are written. |
+| `--cgss` / `--no-cgss` | on (`--judge none` turns it off) | Compute the Curriculum-Grounded Generation Score. |
+| `--cgss-weights` | `0.35,0.25,0.20,0.20` | ES,CA,CC,SC weights (comma-separated). |
+| `--cgss-alignment-llm` | off | Use the LLM alignment rubric for Curriculum Alignment (opt-in; uses quota). |
+| `--figures` | off | Render CGGS figures after the run. |
+| `--figures-dir` | `results/figures` | Where CGGS figures are written. |
+| `--regrade` | — | Recompute CGGS + summary + figures from a saved run (no backend/LLM calls). |
+| `--rejudge` | — | With `--regrade`, re-run the LLM judge instead of reusing stored verdicts (not quota-free). |
 
 Environment variables `EVAL_BASE_URL`, `EVAL_EMAIL`, `EVAL_PASSWORD` are also
 honoured.
@@ -56,6 +63,7 @@ All metrics are computed from the live `POST /generate` response.
 | **Answer correctness** | LLM rubric over the explanation and descriptive answers: 1.0 correct, 0.5 partial, 0.0 wrong. |
 | **MCQ accuracy** | LLM checks whether each generated MCQ's marked answer is supported by the retrieved chunks. |
 | **Latency** | Wall-clock time around the HTTP `/generate` call, including any retries; mean / p50 / p95. |
+| **CGGS** | Curriculum-Grounded Generation Score — see the CGGS section below. |
 
 `precision@5` deliberately divides by the number of unique pages actually
 returned rather than by a fixed 5, because chunks are page-scoped and a page can
@@ -65,6 +73,33 @@ standard IR precision.
 Claims are extracted at sentence level from `explanation`, `key_concepts`,
 `worked_examples`, `revision_notes` and the descriptive answers. MCQ questions
 are excluded because they are questions, not claims.
+
+## CGGS — Curriculum-Grounded Generation Score
+
+CGGS rates how well a generation satisfies *curriculum-grounded* generation,
+not fluency. It is reported **per generation** and aggregated, and it is a
+**judge-based proxy — not yet validated against teacher judgments.**
+
+Four dimensions in `[0,1]`, combined with default weights (configurable):
+`CGGS = 0.35·ES + 0.25·CA + 0.20·CC + 0.20·SC`, renormalized over the
+dimensions that are actually defined for a row.
+
+| Dim | Name | Definition |
+|---|---|---|
+| ES | Evidence Support | supported claims ÷ total claims (the grounding judge's `groundedness`). |
+| CA | Curriculum Alignment | `0.5·term_coverage + 0.5·MiniLM(query, response_text) − 0.25·scope_warning`. |
+| CC | Citation Coverage | valid-citation rate × share of factual fields carrying an inline `[Source:]`. |
+| SC | Scope Compliance | out-of-scope must abstain (1.0/0.0); in-scope 1.0 clean, 0.5 on a scope warning, 0.0 false abstention. |
+
+Only **in-scope, non-abstained, non-mock** rows get a CGGS; out-of-scope and
+false-abstention rows are reported on the scope/abstention axis and excluded
+from the CGGS mean. The formula here is exactly what `evals/cgss.py` computes.
+
+Outputs: `results/cgss_<timestamp>.json` (per-row breakdown + summary),
+`results/cgss_report.md` (definitions, dimensions, figures, limitations), and
+(with `--figures`) `results/figures/fig1…fig7` as PNG (300 dpi) + SVG plus
+`figures.json`. Recompute any of it from a saved run with
+`--regrade results/eval_<timestamp>.json` — no backend or LLM calls.
 
 ## Judge
 
@@ -143,9 +178,11 @@ change `meta.collection_id`, `meta.collection_name`, and the source filenames.
   abstention confusion, evidence-score distribution, citation issues and judge
   errors.
 - `results/eval_<timestamp>.csv` — one row per query.
-- `results/eval_<timestamp>.json` — full payload including every judge verdict
-  and the raw `/generate` response for each query. The raw response lets you
-  re-judge a saved run later without spending generation tokens.
+- `results/eval_<timestamp>.json` — full payload including every judge verdict,
+  each row's `raw_response` (the `/generate` JSON) and the reference answer.
+  Recompute CGGS and re-render figures from it with `--regrade` without
+  spending generation tokens; `--rejudge` re-runs the LLM judge instead of
+  reusing the stored verdicts.
 
 ## Honesty notes
 

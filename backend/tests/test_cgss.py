@@ -193,3 +193,15 @@ def test_judge_then_save_persists_raw_response(tmp_path):
     data = _json.loads(json_path.read_text(encoding="utf-8"))
     assert data["rows"][0]["raw_response"] == {"explanation": "hi"}
     assert data["rows"][0]["reference_answer"] == "ref"
+
+
+def test_apply_cgss_sets_fields_and_summary():
+    import evaluate
+
+    rows = [{"id": "q1", "query": "What is a vector?", "expect": "in_scope", "abstained": False,
+             "mock": False, "claims_total": 4, "claims_supported": 3,
+             "citation_fabrication_rate": 0.0, "alignment_warning": None,
+             "raw_response": {"explanation": "A vector [Source: a.pdf, p.1]"}}]
+    summary = evaluate._apply_cgss(rows, cgss.DEFAULT_WEIGHTS, embedder=lambda q, r: 0.9)
+    assert rows[0]["cgss_eligible"] is True and rows[0]["cgss"] is not None
+    assert summary["cgss"]["n"] == 1 and summary["label"] == cgss.NOT_VALIDATED_LABEL
