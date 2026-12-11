@@ -106,7 +106,7 @@ export default function WorkspaceEditor({ item, saving, onSave, onSaveToNotes, o
             <button type="button" onClick={onPublish} disabled={saving} className="btn btn-ghost">Mark Ready (Publish in Classroom)</button>
           </>
         ) : (
-          <div className="meta-hint">Reused from a saved note — use “Generate harder version” above to create a new editable copy.</div>
+          <div className="meta-hint">Reused from a saved or cached generation — use “Regenerate” above to create a new editable copy.</div>
         )}
       </div>
     </div>
