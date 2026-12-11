@@ -171,3 +171,25 @@ def test_make_all_figures(tmp_path):
     assert (tmp_path / "fig1_dimension_means.svg").exists()
     assert (tmp_path / "figures.json").exists()
     assert entries and all({"title", "caption", "path"} <= set(e) for e in entries)
+
+
+def test_judge_row_preserves_raw_response():
+    import evaluate
+
+    row = {"query": "x", "_response": {"explanation": "hi"}, "reference_answer": "ref"}
+    evaluate._judge_row(row, "none")
+    assert row["raw_response"] == {"explanation": "hi"}
+    assert row["reference_answer"] == "ref"
+
+
+def test_judge_then_save_persists_raw_response(tmp_path):
+    import json as _json
+    import evaluate
+
+    row = {"id": "q1", "query": "x", "expect": "in_scope", "p_at_5": 1.0, "retrieved_pages": [],
+           "_response": {"explanation": "hi"}, "reference_answer": "ref"}
+    evaluate._judge_row(row, "none")
+    _, json_path = evaluate._save_results([row], {"n": 1}, {"collection_name": "X"}, tmp_path, "llm")
+    data = _json.loads(json_path.read_text(encoding="utf-8"))
+    assert data["rows"][0]["raw_response"] == {"explanation": "hi"}
+    assert data["rows"][0]["reference_answer"] == "ref"

@@ -203,7 +203,7 @@ def _generate_row(
         "collection_id": collection_id,
         "gold_pages": gold_pages,
         "has_reference_answer": bool(reference),
-        "_reference": reference,
+        "reference_answer": reference,
         "latency_s": None,
         "attempts": None,
         "abstained": None,
@@ -290,8 +290,9 @@ def _judge_row(row: dict, judge_mode: str) -> None:
     response = row.pop("_response", None)
     if not response:
         return
+    row["raw_response"] = response
     query = row["query"]
-    reference = row.pop("_reference", "") or ""
+    reference = row.get("reference_answer") or ""
     chunks = response.get("retrieved_chunks") or []
 
     claims = judge_mod.extract_claims(response)
