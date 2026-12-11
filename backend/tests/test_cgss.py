@@ -205,3 +205,21 @@ def test_apply_cgss_sets_fields_and_summary():
     summary = evaluate._apply_cgss(rows, cgss.DEFAULT_WEIGHTS, embedder=lambda q, r: 0.9)
     assert rows[0]["cgss_eligible"] is True and rows[0]["cgss"] is not None
     assert summary["cgss"]["n"] == 1 and summary["label"] == cgss.NOT_VALIDATED_LABEL
+
+
+def test_regrade_recomputes_cgss_from_saved_run(tmp_path):
+    import json as _json
+    import evaluate
+
+    run = {"meta": {"collection_name": "X", "difficulty": "medium", "collection_id": 3},
+           "summary": {},
+           "rows": [{"id": "q1", "query": "What is a vector?", "expect": "in_scope",
+                     "abstained": False, "mock": False, "claims_total": 4, "claims_supported": 3,
+                     "citation_fabrication_rate": 0.0, "alignment_warning": None,
+                     "raw_response": {"explanation": "A vector [Source: a.pdf, p.1]"}}]}
+    p = tmp_path / "run.json"
+    p.write_text(_json.dumps(run), encoding="utf-8")
+    out = evaluate.regrade(p, weights=cgss.DEFAULT_WEIGHTS, cgss_on=True,
+                           embedder=lambda q, r: 0.9, out_dir=tmp_path)
+    assert out["summary"]["cgss"]["n"] == 1
+    assert (tmp_path / "cgss_report.md").exists()

@@ -185,6 +185,69 @@ def _print_cgss(summary: dict) -> None:
     )
 
 
+def load_saved_run(path: Path) -> dict:
+    """Read a saved ``results/eval_*.json`` payload."""
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def regrade(
+    path: Path,
+    *,
+    weights: Optional[dict] = None,
+    cgss_on: bool = True,
+    embedder=None,
+    rejudge: bool = False,
+    judge_mode: str = "llm",
+    alignment_llm_fn=None,
+    out_dir: Optional[Path] = None,
+    figures: bool = False,
+    figures_dir: Optional[Path] = None,
+) -> dict:
+    """Recompute CGGS (+ report/figures) from a saved run — no backend or LLM calls.
+
+    ``rejudge=True`` re-runs the LLM judge for rows that still carry a
+    ``raw_response``; that path is *not* quota-free.
+    """
+    data = load_saved_run(path)
+    rows = data.get("rows") or []
+    meta = dict(data.get("meta") or {})
+    weights = weights or cgss_mod.DEFAULT_WEIGHTS
+    out_dir = Path(out_dir) if out_dir else Path(path).parent
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if rejudge:
+        for row in rows:
+            if row.get("raw_response") is not None:
+                row["_response"] = row.get("raw_response")
+                _judge_row(row, judge_mode)
+
+    summary = dict(data.get("summary") or {})
+    if cgss_on:
+        cgss_summary = _apply_cgss(
+            rows, weights, embedder=embedder, alignment_llm_fn=alignment_llm_fn
+        )
+        summary.update(cgss_summary)
+        payload = {
+            "meta": {**meta, "cgss_weights": weights, "label": cgss_mod.NOT_VALIDATED_LABEL},
+            "summary": cgss_summary,
+            "rows": _cgss_rows(rows),
+        }
+        stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        (out_dir / f"cgss_{stamp}.json").write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        fig_entries: list[dict] = []
+        if figures:
+            from evals import plots as plots_mod
+
+            fig_dir = Path(figures_dir) if figures_dir else out_dir / "figures"
+            fig_entries = plots_mod.make_all_figures([payload], fig_dir)
+        (out_dir / "cgss_report.md").write_text(
+            cgss_mod.render_report(meta, cgss_summary, fig_entries), encoding="utf-8"
+        )
+    return {"meta": meta, "summary": summary, "rows": rows}
+
+
 # ---------------------------------------------------------------------------
 # Backend client
 # ---------------------------------------------------------------------------
@@ -752,7 +815,40 @@ def main(argv: Optional[list[str]] = None) -> int:
         "--figures-dir", default=str(BASE_DIR / "results" / "figures"),
         help="Where to write CGGS figures.",
     )
+    parser.add_argument(
+        "--regrade", default=None, metavar="RUN_JSON",
+        help="Recompute CGGS + report from a saved results/eval_*.json (no backend calls).",
+    )
+    parser.add_argument(
+        "--rejudge", action="store_true",
+        help="With --regrade, re-run the LLM judge instead of reusing stored verdicts.",
+    )
     args = parser.parse_args(argv)
+
+    if args.regrade:
+        try:
+            weights = cgss_mod.parse_weights(args.cgss_weights)
+        except ValueError as exc:
+            print(f"Invalid --cgss-weights: {exc}", file=sys.stderr)
+            return 2
+        cgss_on = args.cgss if args.cgss is not None else True
+        result = regrade(
+            Path(args.regrade),
+            weights=weights,
+            cgss_on=cgss_on,
+            embedder=_embedder(),
+            rejudge=args.rejudge,
+            judge_mode=args.judge,
+            alignment_llm_fn=cgss_mod.alignment_llm if args.cgss_alignment_llm else None,
+            out_dir=Path(args.out_dir),
+            figures=args.figures,
+            figures_dir=Path(args.figures_dir),
+        )
+        cgss_summary = result["summary"].get("cgss")
+        if cgss_summary:
+            _print_cgss(cgss_summary)
+        print(f"\nRegraded {args.regrade} -> {Path(args.out_dir)}")
+        return 0
 
     dataset_path = Path(args.dataset)
     if not dataset_path.exists():
@@ -858,7 +954,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     summary = _print_report(rows, meta, args.no_color, args.judge)
     if cgss_summary is not None:
-        summary["cgss"] = cgss_summary
+        summary.update(cgss_summary)
         _print_cgss(cgss_summary)
     csv_path, json_path = _save_results(
         rows, summary, meta, Path(args.out_dir), args.judge
