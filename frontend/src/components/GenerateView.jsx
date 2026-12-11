@@ -140,6 +140,8 @@ export default function GenerateView({ collections, defaultCollectionId }) {
     generate({ difficulty: target, forceNew: true })
   }
 
+  const regenerate = () => generate({ forceNew: true })
+
   return (
     <div className="card section-card">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, marginBottom: 16, flexWrap: 'wrap' }}>
@@ -241,6 +243,8 @@ export default function GenerateView({ collections, defaultCollectionId }) {
               showSources={showSources}
               setShowSources={setShowSources}
               onEscalate={escalate}
+              onRegenerate={regenerate}
+              loading={loading}
             />
           )}
 
@@ -257,7 +261,7 @@ export default function GenerateView({ collections, defaultCollectionId }) {
   )
 }
 
-function Results({ result, folders, noteFolderId, setNoteFolderId, onSaveNote, noteMsg, showSources, setShowSources, onEscalate }) {
+function Results({ result, folders, noteFolderId, setNoteFolderId, onSaveNote, noteMsg, showSources, setShowSources, onEscalate, onRegenerate, loading }) {
   if (result.abstained) {
     return (
       <div style={{ marginTop: 18 }}>
@@ -306,10 +310,17 @@ function Results({ result, folders, noteFolderId, setNoteFolderId, onSaveNote, n
         </div>
         {result.reused && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 10 }}>
-            <span className="pill pill-info"><Icon name="pin" />Saved{result.match_score != null ? ` · ${Math.round(result.match_score * 100)}% match` : ''}</span>
+            <span className="pill pill-info">
+              <Icon name={result.reused_source === 'cache' ? 'layers' : 'pin'} />
+              {result.reused_source === 'cache' ? 'Cached' : 'Saved'}
+              {result.match_score != null ? ` · ${Math.round(result.match_score * 100)}% match` : ''}
+            </span>
             {result.saved_difficulty && <span className="pill pill-muted">Difficulty: {result.saved_difficulty}</span>}
+            <button type="button" onClick={onRegenerate} disabled={loading} className="btn btn-ghost btn-sm">
+              <Icon name="refresh" size={15} /> Regenerate
+            </button>
             {nextDifficulty(result.saved_difficulty) && (
-              <button type="button" onClick={onEscalate} className="btn btn-primary btn-sm">
+              <button type="button" onClick={onEscalate} disabled={loading} className="btn btn-primary btn-sm">
                 <Icon name="sparkles" size={15} /> Generate harder version → {nextDifficulty(result.saved_difficulty)}
               </button>
             )}

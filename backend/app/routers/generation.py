@@ -13,6 +13,7 @@ from ..services.evidence import retrieve_with_repair, abstain_response
 from ..services.generation import generate_content
 from ..services.validator import validate_grounding, validate_citations, check_alignment
 from ..services.reuse import signature_text, embed_signature, best_match
+from ..services.cache import get_cached, store_cache
 from ..schemas import GenerateRequest, GenerateResponse
 
 router = APIRouter(tags=["generation"])
@@ -55,6 +56,8 @@ def _find_note_reuse(db: Session, owner_id: int, collection_id: int, prompt: str
         meta = json.loads(ref.meta_json or "{}")
     except Exception:
         meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
     try:
         content = json.loads(ref.content_json or "{}")
     except Exception:
@@ -67,9 +70,19 @@ def _find_note_reuse(db: Session, owner_id: int, collection_id: int, prompt: str
     }
 
 
-def _reuse_generate_response(saved: dict) -> GenerateResponse:
-    """Rebuild a GenerateResponse from a saved note's stored content."""
-    content = saved.get("content") or {}
+def _cache_response_kwargs(cached: dict) -> dict:
+    """Reuse fields for a shared-cache hit on /generate."""
+    return {
+        "reused": True,
+        "reused_source": "cache",
+        "reused_id": cached.get("id"),
+        "match_score": cached.get("score"),
+        "saved_difficulty": cached.get("difficulty"),
+    }
+
+
+def _response_from_content(content: dict, kwargs: dict) -> GenerateResponse:
+    """Rebuild a GenerateResponse from stored content (a saved note or a cache entry)."""
     return GenerateResponse(
         explanation=content.get("explanation", "") or "",
         key_concepts=content.get("key_concepts") or [],
@@ -79,7 +92,7 @@ def _reuse_generate_response(saved: dict) -> GenerateResponse:
         quiz=content.get("quiz") or [],
         revision_notes=content.get("revision_notes", "") or "",
         citations=content.get("citations") or [],
-        retrieved_chunks=[],
+        retrieved_chunks=content.get("retrieved_chunks") or [],
         grounded=bool(content.get("grounded", True)),
         warning=content.get("warning"),
         abstained=False,
@@ -88,8 +101,18 @@ def _reuse_generate_response(saved: dict) -> GenerateResponse:
         repair_used=False,
         citation_issues=None,
         alignment_warning=None,
-        **_reuse_response_kwargs(saved),
+        **kwargs,
     )
+
+
+def _reuse_generate_response(saved: dict) -> GenerateResponse:
+    """Rebuild a GenerateResponse from a saved note's stored content."""
+    return _response_from_content(saved.get("content") or {}, _reuse_response_kwargs(saved))
+
+
+def _cache_generate_response(cached: dict) -> GenerateResponse:
+    """Rebuild a GenerateResponse from a shared-cache entry's stored content."""
+    return _response_from_content(cached.get("content") or {}, _cache_response_kwargs(cached))
 
 @router.post("/collections/{collection_id}/upload")
 async def upload_pdfs(collection_id: int, files: list[UploadFile] = File(...), db: Session = Depends(get_db), current_user: User = Depends(require_role("teacher"))):
@@ -169,8 +192,11 @@ def generate(req: GenerateRequest, db: Session = Depends(get_db), current_user: 
     if not col:
         raise HTTPException(status_code=404, detail="Collection not found")
     class_level = col.class_level or "Class 11"
-    # Reuse: return a saved note for an equivalent prompt (no LLM) unless forced.
+    # Reuse: shared cache first (cross-user), then the user's own saved note (no LLM).
     if not req.force_new:
+        cached = get_cached(db, col.id, "generate", req.difficulty, None, None, signature_text("generate", req.prompt))
+        if cached:
+            return _cache_generate_response(cached)
         saved = _find_note_reuse(db, current_user.id, col.id, req.prompt)
         if saved:
             return _reuse_generate_response(saved)
@@ -208,6 +234,10 @@ def generate(req: GenerateRequest, db: Session = Depends(get_db), current_user: 
         extra_warnings.append(alignment_warning)
     if extra_warnings:
         data["warning"] = ((data.get("warning") or "") + " | " + " | ".join(extra_warnings)).strip(" |")
+    store_cache(
+        db, col.id, "generate", req.difficulty, None, None,
+        signature_text("generate", req.prompt), data, created_by=current_user.id,
+    )
     citations = data.get("citations", [])
     return GenerateResponse(
         explanation=data.get("explanation",""),

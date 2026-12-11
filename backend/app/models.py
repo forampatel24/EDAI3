@@ -169,3 +169,26 @@ class Note(Base):
     signature_vec = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class GenerationCache(Base):
+    """Shared (cross-user) cache of generated content, keyed by request mode + topic.
+
+    ``created_by`` is attribution only and is never used for matching, so a
+    generation by one user can be served to another in the same collection.
+    """
+    __tablename__ = "generation_cache"
+    id = Column(Integer, primary_key=True, index=True)
+    collection_id = Column(Integer, ForeignKey("collections.id"), nullable=False, index=True)
+    kind = Column(String, nullable=False)  # workspace kind | "generate"
+    difficulty = Column(String, nullable=True)
+    num_questions = Column(Integer, nullable=True)
+    question_type = Column(String, nullable=True)
+    signature_text = Column(Text, nullable=False, default="")
+    signature_vec = Column(Text, nullable=False, default="[]")
+    content_json = Column(Text, nullable=False, default="{}")
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)  # attribution only
+    hits = Column(Integer, nullable=False, default=0, server_default="0")
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+    expires_at = Column(DateTime, nullable=True)

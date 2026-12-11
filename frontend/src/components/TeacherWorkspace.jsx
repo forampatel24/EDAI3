@@ -218,8 +218,15 @@ export default function TeacherWorkspace({ myCollections }) {
                   </div>
                   {result.reused && (
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 10 }}>
-                      <span className="pill pill-info"><Icon name="pin" />Saved{result.match_score != null ? ` · ${Math.round(result.match_score * 100)}% match` : ''}</span>
+                      <span className="pill pill-info">
+                        <Icon name={result.reused_source === 'cache' ? 'layers' : 'pin'} />
+                        {result.reused_source === 'cache' ? 'Cached' : 'Saved'}
+                        {result.match_score != null ? ` · ${Math.round(result.match_score * 100)}% match` : ''}
+                      </span>
                       {result.saved_difficulty && <span className="pill pill-muted">Difficulty: {result.saved_difficulty}</span>}
+                      <button type="button" onClick={() => generate({ forceNew: true })} disabled={loading} className="btn btn-ghost btn-sm">
+                        <Icon name="refresh" size={15} /> Regenerate
+                      </button>
                       {nextDifficulty(result.saved_difficulty) && (
                         <button type="button" onClick={escalate} disabled={loading} className="btn btn-primary btn-sm">
                           <Icon name="sparkles" size={15} /> Generate harder version → {nextDifficulty(result.saved_difficulty)}
@@ -229,7 +236,7 @@ export default function TeacherWorkspace({ myCollections }) {
                   )}
                   {result.warning && <div className="banner banner-warn"><Icon name="alert" /><span>{result.warning}</span></div>}
                   <WorkspaceEditor
-                    key={result.id || 'reused-note'}
+                    key={`${result.reused_source || 'item'}-${result.reused_id ?? result.id ?? 'new'}`}
                     item={result}
                     saving={saving}
                     readOnly={result.reused && result.id == null}
