@@ -28,6 +28,7 @@ if str(BASE_DIR) not in sys.path:
 
 import httpx  # noqa: E402
 
+from evals import cgss as cgss_mod  # noqa: E402
 from evals import judge as judge_mod  # noqa: E402
 from evals import metrics  # noqa: E402
 
@@ -93,6 +94,204 @@ def _print_table(headers: list[str], rows: list[list[str]], widths: list[int], n
 
 def _summarize(values: list[Optional[float]]) -> dict:
     return metrics.summarize(values)
+
+
+# ---------------------------------------------------------------------------
+# CGGS (offline, from the stored responses)
+# ---------------------------------------------------------------------------
+
+
+def _embedder():
+    """A local MiniLM ``(query, response) -> similarity`` callable, or None."""
+    try:
+        from app.services.embeddings import get_embedding_model
+
+        model = get_embedding_model()
+    except Exception:  # noqa: BLE001 - CGGS still works without the semantic term
+        return None
+    import numpy as np
+
+    def similarity(query: str, response: dict) -> Optional[float]:
+        text = cgss_mod.response_text(response or {})
+        if not text.strip():
+            return None
+        vecs = model.encode([query or "", text], normalize_embeddings=True, show_progress_bar=False)
+        return max(0.0, min(1.0, float(np.dot(vecs[0], vecs[1]))))
+
+    return similarity
+
+
+def _apply_cgss(
+    rows: list[dict],
+    weights: Optional[dict] = None,
+    *,
+    embedder=None,
+    alignment_llm_fn=None,
+) -> dict:
+    """Score every row with CGGS and return the aggregate summary."""
+    weights = weights or cgss_mod.DEFAULT_WEIGHTS
+    for row in rows:
+        if not row.get("raw_response") and row.get("_response"):
+            row["raw_response"] = row["_response"]
+        response = row.get("raw_response") or {}
+        semantic = None
+        eligible_now = (
+            not row.get("abstained")
+            and not row.get("error")
+            and not row.get("mock")
+            and row.get("expect") != "out_of_scope"
+            and bool(cgss_mod.response_text(response).strip())
+        )
+        if embedder is not None and eligible_now:
+            try:
+                semantic = embedder(row.get("query", ""), response)
+            except Exception:  # noqa: BLE001 - semantic term is optional
+                semantic = None
+        row.update(
+            cgss_mod.score_row(
+                row, weights, semantic_sim=semantic, alignment_llm_fn=alignment_llm_fn
+            )
+        )
+    return cgss_mod.summarize_cgss(rows, weights)
+
+
+def _cgss_rows(rows: list[dict]) -> list[dict]:
+    """Trim rows to the CGGS-relevant fields for the payload/figures."""
+    keys = (
+        "id", "query", "expect", "abstained", "false_abstention", "abstention_correct",
+        "cgss", "cgss_es", "cgss_ca", "cgss_cc", "cgss_sc", "cgss_regime",
+        "cgss_eligible", "cgss_weights", "groundedness", "hallucination_rate",
+        "correctness", "p_at_5", "latency_s",
+    )
+    return [{k: row.get(k) for k in keys} for row in rows]
+
+
+def _degraded_metrics(judge_mode: str, embedder_available: bool) -> list[str]:
+    """Metrics/series that are unavailable in this run (for the report)."""
+    degraded = []
+    if judge_mode != "llm":
+        degraded.append(f"answer correctness & MCQ accuracy (judge={judge_mode})")
+    if not embedder_available:
+        degraded.append(
+            "Curriculum Alignment semantic term (no local embedder) — term coverage only"
+        )
+    return degraded
+
+
+def _relative_figure_entries(figures: list[dict], base_dir: Path) -> list[dict]:
+    """Rewrite figure paths relative to the report dir so Markdown links resolve."""
+    out = []
+    for fig in figures or []:
+        entry = dict(fig)
+        try:
+            entry["path"] = os.path.relpath(fig["path"], base_dir).replace(os.sep, "/")
+        except Exception:  # noqa: BLE001 - keep the original path if relpath fails
+            pass
+        out.append(entry)
+    return out
+
+
+def _print_cgss(summary: dict) -> None:
+    """Print the CGGS block under the main report."""
+    print("\nCGGS — " + summary.get("label", cgss_mod.NOT_VALIDATED_LABEL))
+    print(f"  {'Eligible generations':<22} {summary.get('n_eligible', 0)}")
+
+    def line(label: str, key: str) -> None:
+        s = summary.get(key) or {}
+        if not s.get("n"):
+            print(f"  {label:<22} n/a")
+            return
+        print(f"  {label:<22} mean {s['mean']:.3f}   median {s['median']:.3f}   (n={s['n']})")
+
+    line("CGGS", "cgss")
+    line("Evidence Support", "cgss_es")
+    line("Curriculum Align.", "cgss_ca")
+    line("Citation Coverage", "cgss_cc")
+    line("Scope Compliance", "cgss_sc")
+    print(
+        f"  {'Abstention':<22} out-of-scope caught "
+        f"{summary.get('out_of_scope_caught', 0)}/{summary.get('out_of_scope_total', 0)}   ·   "
+        f"in-scope false abstain {summary.get('n_false_abstention', 0)}"
+    )
+
+
+def load_saved_run(path: Path) -> dict:
+    """Read a saved ``results/eval_*.json`` payload."""
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def regrade(
+    path: Path,
+    *,
+    weights: Optional[dict] = None,
+    cgss_on: bool = True,
+    embedder=None,
+    rejudge: bool = False,
+    judge_mode: str = "llm",
+    alignment_llm_fn=None,
+    out_dir: Optional[Path] = None,
+    figures: bool = False,
+    figures_dir: Optional[Path] = None,
+) -> dict:
+    """Recompute CGGS (+ report/figures) from a saved run — no backend or LLM calls.
+
+    ``rejudge=True`` re-runs the LLM judge for rows that still carry a
+    ``raw_response``; that path is *not* quota-free.
+    """
+    data = load_saved_run(path)
+    rows = data.get("rows") or []
+    meta = dict(data.get("meta") or {})
+    weights = weights or cgss_mod.DEFAULT_WEIGHTS
+    out_dir = Path(out_dir) if out_dir else Path(path).parent
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    missing = sum(
+        1 for r in rows
+        if r.get("expect") == "in_scope" and not r.get("abstained") and not r.get("error")
+        and not r.get("mock") and not r.get("raw_response")
+    )
+    if missing:
+        print(
+            f"[cgss] warning: {missing} in-scope row(s) have no saved raw_response; their "
+            "CGGS is undefined. Re-run the evaluation to grade them.",
+            file=sys.stderr,
+        )
+
+    if rejudge:
+        for row in rows:
+            if row.get("raw_response") is not None:
+                row["_response"] = row.get("raw_response")
+                _judge_row(row, judge_mode)
+
+    summary = dict(data.get("summary") or {})
+    if cgss_on:
+        cgss_summary = _apply_cgss(
+            rows, weights, embedder=embedder, alignment_llm_fn=alignment_llm_fn
+        )
+        summary.update(cgss_summary)
+        payload = {
+            "meta": {**meta, "cgss_weights": weights, "label": cgss_mod.NOT_VALIDATED_LABEL},
+            "summary": cgss_summary,
+            "rows": _cgss_rows(rows),
+        }
+        stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        (out_dir / f"cgss_{stamp}.json").write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        fig_entries: list[dict] = []
+        if figures:
+            from evals import plots as plots_mod
+
+            fig_dir = Path(figures_dir) if figures_dir else out_dir / "figures"
+            fig_entries = plots_mod.make_all_figures([payload], fig_dir)
+        (out_dir / "cgss_report.md").write_text(
+            cgss_mod.render_report(
+                meta, cgss_summary, _relative_figure_entries(fig_entries, out_dir),
+                weights=weights, degraded=_degraded_metrics(judge_mode, embedder is not None),
+            ),
+            encoding="utf-8",
+        )
+    return {"meta": meta, "summary": summary, "rows": rows}
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +402,7 @@ def _generate_row(
         "collection_id": collection_id,
         "gold_pages": gold_pages,
         "has_reference_answer": bool(reference),
-        "_reference": reference,
+        "reference_answer": reference,
         "latency_s": None,
         "attempts": None,
         "abstained": None,
@@ -290,8 +489,9 @@ def _judge_row(row: dict, judge_mode: str) -> None:
     response = row.pop("_response", None)
     if not response:
         return
+    row["raw_response"] = response
     query = row["query"]
-    reference = row.pop("_reference", "") or ""
+    reference = row.get("reference_answer") or ""
     chunks = response.get("retrieved_chunks") or []
 
     claims = judge_mod.extract_claims(response)
@@ -552,6 +752,12 @@ def _save_results(
         "judge_error",
         "error",
         "retrieved_pages",
+        "cgss",
+        "cgss_es",
+        "cgss_ca",
+        "cgss_cc",
+        "cgss_sc",
+        "cgss_regime",
         "warning",
     ]
     # Strip internal fields, but keep the raw response in the JSON so a run can
@@ -637,7 +843,60 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--timeout", type=float, default=240.0)
     parser.add_argument("--out-dir", default=str(BASE_DIR / "results"))
     parser.add_argument("--no-color", action="store_true")
+    parser.add_argument(
+        "--cgss", dest="cgss", action="store_true", default=None,
+        help="Compute CGGS (default on, but off under --judge none).",
+    )
+    parser.add_argument("--no-cgss", dest="cgss", action="store_false", help="Disable CGGS.")
+    parser.add_argument(
+        "--cgss-weights", default="0.35,0.25,0.20,0.20",
+        help="ES,CA,CC,SC weights (comma-separated).",
+    )
+    parser.add_argument(
+        "--cgss-alignment-llm", action="store_true",
+        help="Use the LLM alignment rubric for Curriculum Alignment (opt-in; uses quota).",
+    )
+    parser.add_argument("--figures", action="store_true", help="Render CGGS figures after the run.")
+    parser.add_argument(
+        "--figures-dir", default=str(BASE_DIR / "results" / "figures"),
+        help="Where to write CGGS figures.",
+    )
+    parser.add_argument(
+        "--regrade", default=None, metavar="RUN_JSON",
+        help="Recompute CGGS + report from a saved results/eval_*.json (no backend calls).",
+    )
+    parser.add_argument(
+        "--rejudge", nargs="?", const="llm", default=None, choices=["llm", "embedding"],
+        help="With --regrade, re-run the judge (default llm) instead of reusing stored verdicts.",
+    )
     args = parser.parse_args(argv)
+
+    # Validate CGGS weights before any login/generation so a typo fails fast (exit 2).
+    try:
+        weights = cgss_mod.parse_weights(args.cgss_weights)
+    except ValueError as exc:
+        print(f"Invalid --cgss-weights: {exc}", file=sys.stderr)
+        return 2
+
+    if args.regrade:
+        cgss_on = args.cgss if args.cgss is not None else True
+        result = regrade(
+            Path(args.regrade),
+            weights=weights,
+            cgss_on=cgss_on,
+            embedder=_embedder() if cgss_on else None,
+            rejudge=args.rejudge is not None,
+            judge_mode=args.rejudge or args.judge,
+            alignment_llm_fn=cgss_mod.alignment_llm if args.cgss_alignment_llm else None,
+            out_dir=Path(args.out_dir),
+            figures=args.figures,
+            figures_dir=Path(args.figures_dir),
+        )
+        if result["summary"].get("cgss") is not None:
+            _print_cgss(result["summary"])
+        print(f"\nRegraded {args.regrade} -> {Path(args.out_dir)}")
+        print(f"Saved: {Path(args.out_dir) / 'cgss_report.md'}")
+        return 0
 
     dataset_path = Path(args.dataset)
     if not dataset_path.exists():
@@ -725,12 +984,60 @@ def main(argv: Optional[list[str]] = None) -> int:
                 if args.judge_sleep and index < len(to_judge):
                     time.sleep(args.judge_sleep)
 
+    # CGGS phase — offline, from the stored responses (no extra generation calls).
+    cgss_summary = None
+    embedder = None
+    cgss_on = args.cgss if args.cgss is not None else (args.judge != "none")
+    if cgss_on:
+        print("\nPhase 3/3 — computing CGGS (judge-based proxy)")
+        alignment_fn = cgss_mod.alignment_llm if args.cgss_alignment_llm else None
+        embedder = _embedder()
+        cgss_summary = _apply_cgss(
+            rows, weights, embedder=embedder, alignment_llm_fn=alignment_fn
+        )
+    elif args.figures:
+        print("\nCGGS disabled (--judge none / --no-cgss); no figures written.")
+
     summary = _print_report(rows, meta, args.no_color, args.judge)
+    if cgss_summary is not None:
+        summary.update(cgss_summary)
+        _print_cgss(cgss_summary)
     csv_path, json_path = _save_results(
         rows, summary, meta, Path(args.out_dir), args.judge
     )
     print(f"\nSaved: {csv_path}")
     print(f"Saved: {json_path}")
+
+    if cgss_summary is not None:
+        out_dir = Path(args.out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        payload = {
+            "meta": {
+                **meta,
+                "generated_at": datetime.now().isoformat(timespec="seconds"),
+                "judge_mode": args.judge,
+                "cgss_weights": weights,
+                "label": cgss_mod.NOT_VALIDATED_LABEL,
+            },
+            "summary": cgss_summary,
+            "rows": _cgss_rows(rows),
+        }
+        cgss_json = out_dir / f"cgss_{stamp}.json"
+        cgss_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        figures: list[dict] = []
+        if args.figures:
+            from evals import plots as plots_mod
+
+            figures = plots_mod.make_all_figures([payload], Path(args.figures_dir))
+        report = cgss_mod.render_report(
+            meta, cgss_summary, _relative_figure_entries(figures, out_dir),
+            weights=weights, degraded=_degraded_metrics(args.judge, embedder is not None),
+        )
+        report_path = out_dir / "cgss_report.md"
+        report_path.write_text(report, encoding="utf-8")
+        print(f"Saved: {cgss_json}")
+        print(f"Saved: {report_path}")
     return 0
 
 
